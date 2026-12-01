@@ -556,6 +556,38 @@
    "optionalStart" (fn [b] b) "optionalEnd" (fn [b] b)
    "toFormatter" (fn [b & _] (formatter @(impl/field b :pattern) "en"))})
 
+;; --- optional sections -------------------------------------------------------
+;; ofPattern keeps a [...] section. Both parse walkers below take it when the
+;; input at that point starts the way the section does, and skip past its ]
+;; otherwise. The brackets never consume input themselves.
+(defn- section-end
+  "The index just past the ] closing the [ at i (nested sections and quoted
+  literals included), or n when it is unclosed."
+  [pattern i n]
+  (loop [j (inc i) depth 1]
+    (cond (>= j n) n
+          (= (nth pattern j) \') (recur (first (scan-quote pattern j n "")) depth)
+          (= (nth pattern j) \[) (recur (inc j) (inc depth))
+          (= (nth pattern j) \]) (if (= depth 1) (inc j) (recur (inc j) (dec depth)))
+          :else (recur (inc j) depth))))
+
+(defn- section-present?
+  "Does the input at si start the section opened by the [ at i?"
+  [pattern i n s si]
+  (let [j (inc i) sl (count s)]
+    (when (and (< j n) (< si sl))
+      (let [c (nth pattern j) ch (nth s si)
+            alpha? (fn [ch] (let [x (int ch)] (or (and (>= x 65) (<= x 90)) (and (>= x 97) (<= x 122)))))]
+        (cond
+          (= c \') (let [[_ lit] (scan-quote pattern j n "")]
+                     (and (seq lit) (str/starts-with? (subs s si) lit)))
+          (= c \[) (section-present? pattern j n s si)
+          (= c \]) false
+          (alpha? c) (or (alpha? ch)
+                         (let [x (int ch)] (and (>= x 48) (<= x 57)))
+                         (and (contains? #{\X \x \Z \O} c) (contains? #{\+ \-} ch)))
+          :else (= c ch))))))
+
 ;; --- pattern-based parse -----------------------------------------------------
 ;; Walk the pattern and input together: pattern letters consume digits into fields;
 ;; literals (quoted or plain) must match. Returns {:year :month :day :hour :min
@@ -582,6 +614,8 @@
             (cond
               (= c \') (let [[j o] (scan-quote pattern i n "")]  ; the literal to match
                          (recur j (+ si (count o)) f))
+              (= c \[) (recur (if (section-present? pattern i n s si) (inc i) (section-end pattern i n)) si f)
+              (= c \]) (recur (inc i) si f)
               (= c \y) (let [[v si'] (digits si (max k 4))] (recur (+ i k) si' (assoc f :year (if (<= k 2) (+ 2000 v) v))))
               (= c \M) (let [[v si'] (digits si 2)] (recur (+ i k) si' (assoc f :month v)))
               (= c \d) (let [[v si'] (digits si 2)] (recur (+ i k) si' (assoc f :day v)))
@@ -670,6 +704,8 @@
                          (if (and (<= (+ si (count o)) sl) (= o (subs s si (+ si (count o)))))
                            (recur j (+ si (count o)) f)
                            (strict-error! s)))
+              (= c \[) (recur (if (section-present? pattern i n s si) (inc i) (section-end pattern i n)) si f)
+              (= c \]) (recur (inc i) si f)
               (= c \y) (let [[v si'] (digits-exact si (if (<= k 2) k 4))]
                           (recur (+ i k) si' (assoc f :year (if (<= k 2) (+ 2000 v) v))))
               (= c \M) (let [[v si'] (digits-exact si k)] (recur (+ i k) si' (assoc f :month v)))

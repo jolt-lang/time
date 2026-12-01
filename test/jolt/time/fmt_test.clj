@@ -410,3 +410,27 @@
     (is (= "Spanish (Latin America)" (.getDisplayName (java.util.Locale/forLanguageTag "es-419"))))
     (is (= "world" (.getDisplayName (java.util.Locale. "" "001"))))
     (is (= ["zh_TW" "zh_CN"] [(str java.util.Locale/TAIWAN) (str java.util.Locale/PRC)]))))
+
+;; A [...] section in an ofPattern pattern is optional: it parses when the input
+;; carries it and is skipped when it doesn't. Values from the reference.
+(deftest optional-sections
+  (let [p (fn [s] (DateTimeFormatter/ofPattern s))
+        ldt (fn [s pat] (str (LocalDateTime/parse s (p pat))))
+        lt (fn [s pat] (str (java.time.LocalTime/parse s (p pat))))]
+    (is (= "2026-12-01T13:00:00.123456" (ldt "2026-12-01 13:00:00.123456" "yyyy-MM-dd HH:mm:ss[.SSSSSS]")))
+    (is (= "2026-12-01T13:00:00.987654" (ldt "2026-12-01 13:00:00.987654" "yyyy-MM-dd HH:mm:ss[.SSSSSS]")))
+    (is (= "13:00:00.123456" (lt "13:00:00.123456" "HH:mm:ss[.SSSSSS]")))
+    (is (= "13:00:00.123" (lt "13:00:00.123" "HH:mm:ss[.SSS]")))
+    (is (= "2026-12-01T13:00:00.123" (ldt "2026-12-01 13:00:00.123" "yyyy-MM-dd HH:mm:ss[.SSS]")))
+    ;; the section absent from the input
+    (is (= "2026-12-01T13:00" (ldt "2026-12-01 13:00:00" "yyyy-MM-dd HH:mm:ss[.SSSSSS]")))
+    (is (= "13:00" (lt "13:00:00" "HH:mm:ss[.SSSSSS]")))
+    (is (= "2026-12-01T13:00" (ldt "2026-12-01 13:00" "yyyy-MM-dd HH:mm[:ss][.SSS]")))
+    (is (= "2026-12-01T13:00:05.120" (ldt "2026-12-01 13:00:05.120" "yyyy-MM-dd HH:mm[:ss][.SSS]")))
+    ;; the fixed fraction is unchanged
+    (is (= "2026-12-01T13:00:00.123456" (ldt "2026-12-01 13:00:00.123456" "yyyy-MM-dd HH:mm:ss.SSSSSS")))
+    ;; the strict TemporalQuery arity
+    (let [q (reify java.time.temporal.TemporalQuery (queryFrom [_ t] (LocalDateTime/from t)))
+          f (p "yyyy-MM-dd HH:mm:ss[.SSSSSS]")]
+      (is (= "2026-12-01T13:00:00.123456" (str (.parse f "2026-12-01 13:00:00.123456" q))))
+      (is (= "2026-12-01T13:00" (str (.parse f "2026-12-01 13:00:00" q)))))))
