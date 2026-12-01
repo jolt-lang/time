@@ -62,6 +62,14 @@
       :jolt.time/offset-time (let [nod (impl/field v :nod)] [1970 1 1 (l/lt-hour nod) (l/lt-minute nod) (l/lt-second nod) (l/lt-nano nod) 4 (impl/field v :off) nil])
       nil))))
 
+;; The field groups a value really has, which render-parts reads for a [...]
+;; section: in parts, a LocalDate's hour and a LocalTime's year are fillers.
+(defn- field-groups [v]
+  (case (impl/type-of v)
+    :jolt.time/local-date #{:date}
+    (:jolt.time/local-time :jolt.time/offset-time) #{:time}
+    #{:date :time}))
+
 ;; The instant a value names, in epoch nanos, or nil when it names none.
 (defn- instant-nanos [v]
   (let [tk (impl/type-of v)
@@ -118,6 +126,17 @@
             (= \' (nth pattern j)) [(inc j) acc]
             :else (recur (inc j) (str acc (nth pattern j)))))))
 
+(defn- section-end
+  "The index just past the ] closing the [ at i (nested sections and quoted
+  literals included), or n when it is unclosed."
+  [pattern i n]
+  (loop [j (inc i) depth 1]
+    (cond (>= j n) n
+          (= (nth pattern j) \') (recur (first (scan-quote pattern j n "")) depth)
+          (= (nth pattern j) \[) (recur (inc j) (inc depth))
+          (= (nth pattern j) \]) (if (= depth 1) (inc j) (recur (inc j) (dec depth)))
+          :else (recur (inc j) depth))))
+
 ;; The ISO_* formatters print the second's fraction the way java.time's
 ;; ISO_LOCAL_TIME does -- omitted when zero, else as many digits as carry a
 ;; value, up to nine -- and a pattern's fixed-width S never does; so the rule
@@ -136,14 +155,30 @@
 (defn- pad2 [n] (if (and (>= n 0) (< n 10)) (str "0" n) (str n)))
 
 (defn- render-parts [pattern p locale iso-frac]
-  (let [[y mo d hh mi se nano dow off zid] p n (count pattern) off0 (or off 0)
+  (let [[y mo d hh mi se nano dow off zid groups] p n (count pattern) off0 (or off 0)
         sb (StringBuilder.)
         emit (fn [i k x] (.append sb x) (+ i k))]
     (letfn [(run-len [i c] (loop [j i] (if (and (< j n) (= (nth pattern j) c)) (recur (inc j)) (- j i))))
             ;; the instant, for a zone's short name; nil for a value with no offset
             (epoch-ms [] (when off
                            (- (* (+ (* (days-from-civil y mo d) 86400) (* hh 3600) (* mi 60) se) 1000)
-                              (* off 1000))))]
+                              (* off 1000))))
+            ;; a [...] section prints when the value has every field the section
+            ;; names itself; a nested section's fields only decide that section
+            (has-field? [c]
+              (cond (contains? #{\y \Y \u \M \L \d \D \E \e \c \w \W \F \Q \q \G} c) (contains? groups :date)
+                    (contains? #{\H \h \K \k \m \s \S \n \N \a \A \B} c) (contains? groups :time)
+                    (contains? #{\X \x \Z \O} c) (some? off)
+                    (contains? #{\V \v \z} c) (some? zid)
+                    :else true))
+            (section-prints? [i]
+              (loop [j (inc i)]
+                (cond (>= j n) true
+                      (= (nth pattern j) \') (recur (first (scan-quote pattern j n "")))
+                      (= (nth pattern j) \[) (recur (section-end pattern j n))
+                      (= (nth pattern j) \]) true
+                      (has-field? (nth pattern j)) (recur (inc j))
+                      :else false)))]
       (loop [i 0]
         (if (>= i n)
           (.toString sb)
@@ -151,6 +186,8 @@
             (recur
               (cond
                 (= c \') (let [[j o] (scan-quote pattern i n "")] (.append sb o) j)
+                (= c \[) (if (section-prints? i) (inc i) (section-end pattern i n))
+                (= c \]) (inc i)
                 ;; java.time year semantics: y is the full year, yy the reduced
                 ;; two-digit form, yyy+ padded (CLDR localized patterns use bare y)
                 (or (= c \y) (= c \Y)) (emit i k (cond (= k 1) (str y) (= k 2) (pad2 (mod y 100)) :else (u/pad4 y)))
@@ -174,7 +211,7 @@
 (defn format-pattern
   ([pattern v locale] (format-pattern pattern v locale nil))
   ([pattern v locale iso-frac]
-   (if-let [p (parts v)] (render-parts pattern p locale iso-frac) (str v))))
+   (if-let [p (parts v)] (render-parts pattern (conj p (field-groups v)) locale iso-frac) (str v))))
 
 ;; --- DateTimeFormatter -------------------------------------------------------
 ;; A formatter is {:pattern :locale} plus, where they apply: :style (a localized
@@ -219,7 +256,7 @@
     (if-not p
       (str v)
       (let [p (if (and zone (nil? (nth p 9))) (assoc p 9 (first (z/resolve-zone zone))) p)]
-        (str (render-parts (or (impl/field f :print) (fmt-pattern f)) p (fmt-locale f) iso)
+        (str (render-parts (or (impl/field f :print) (fmt-pattern f)) (conj p (field-groups v)) (fmt-locale f) iso)
              (render-tail (impl/field f :tail) (nth p 8) (nth p 9)))))))
 
 (defn do-format [f v]
@@ -559,18 +596,8 @@
 ;; --- optional sections -------------------------------------------------------
 ;; ofPattern keeps a [...] section. Both parse walkers below take it when the
 ;; input at that point starts the way the section does, and skip past its ]
-;; otherwise. The brackets never consume input themselves.
-(defn- section-end
-  "The index just past the ] closing the [ at i (nested sections and quoted
-  literals included), or n when it is unclosed."
-  [pattern i n]
-  (loop [j (inc i) depth 1]
-    (cond (>= j n) n
-          (= (nth pattern j) \') (recur (first (scan-quote pattern j n "")) depth)
-          (= (nth pattern j) \[) (recur (inc j) (inc depth))
-          (= (nth pattern j) \]) (if (= depth 1) (inc j) (recur (inc j) (dec depth)))
-          :else (recur (inc j) depth))))
-
+;; otherwise. The brackets never consume input themselves. (section-end sits
+;; with scan-quote, since render-parts uses it too.)
 (defn- section-present?
   "Does the input at si start the section opened by the [ at i?"
   [pattern i n s si]

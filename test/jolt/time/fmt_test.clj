@@ -434,3 +434,34 @@
           f (p "yyyy-MM-dd HH:mm:ss[.SSSSSS]")]
       (is (= "2026-12-01T13:00:00.123456" (str (.parse f "2026-12-01 13:00:00.123456" q))))
       (is (= "2026-12-01T13:00" (str (.parse f "2026-12-01 13:00:00" q)))))))
+
+;; A [...] section prints without its brackets when the value has every field
+;; the section names, and is left out otherwise. Values from the reference.
+(deftest optional-sections-format
+  (let [fmt (fn [pat v] (.format (DateTimeFormatter/ofPattern pat) v))
+        ldt (LocalDateTime/of 2026 12 1 13 0 5 123456000)
+        ld (LocalDate/of 2026 12 1)
+        lt (java.time.LocalTime/of 13 0 5 123456000)
+        odt (java.time.OffsetDateTime/of ldt (java.time.ZoneOffset/ofHours 11))
+        zdt (java.time.ZonedDateTime/of ldt (java.time.ZoneId/of "Australia/Sydney"))]
+    (is (= "2026-12-01 13:00:05.123456" (fmt "yyyy-MM-dd HH:mm:ss[.SSSSSS]" ldt)))
+    (is (= "2026-12-01" (fmt "yyyy-MM-dd[ HH:mm]" ld)))
+    (is (= "13:00" (fmt "HH:mm[ yyyy-MM-dd]" lt)))
+    (is (= "2026-12-01T13:00" (fmt "yyyy-MM-dd'T'HH:mm[XXX]" ldt)))
+    (is (= "2026-12-01T13:00+11:00" (fmt "yyyy-MM-dd'T'HH:mm[XXX]" odt)))
+    (is (= "13:00" (fmt "HH:mm[Z]" ldt)))
+    (is (= "2026-12-01 13:00 Australia/Sydney" (fmt "yyyy-MM-dd HH:mm[ VV]" zdt)))
+    (is (= "2026-12-01 13:00" (fmt "yyyy-MM-dd HH:mm[ VV]" odt)))
+    (is (= "2026-12-01 13:00" (fmt "yyyy-MM-dd HH:mm[ VV]" ldt)))
+    ;; nested: the inner section decides only itself
+    (is (= "2026-12-01 13:00:05" (fmt "yyyy-MM-dd[ HH:mm[:ss]]" ldt)))
+    (is (= "2026-12-01" (fmt "yyyy-MM-dd[ HH:mm[:ss]]" ld)))
+    (is (= "2026-12-01T" (fmt "yyyy-MM-dd['T'[HH:mm]]" ld)))
+    (is (= "" (fmt "[yyyy HH]" ld)))
+    ;; quoted brackets are text; a section of literals prints; an unclosed one runs to the end
+    (is (= "[2026]" (fmt "'['yyyy']'" ld)))
+    (is (= "2026-12" (fmt "yyyy[-]MM" ld)))
+    (is (= "2026-12" (fmt "yyyy[-MM" ld)))
+    ;; what it prints, it parses back
+    (let [f (DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss[.SSSSSS]")]
+      (is (= ldt (LocalDateTime/parse (.format f ldt) f))))))
