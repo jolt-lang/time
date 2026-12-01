@@ -14,7 +14,7 @@ tick API. Needs jolt v0.8.24 or newer.
 ```clojure
 ;; deps.edn
 {:deps {io.github.jolt-lang/time {:git/url "https://github.com/jolt-lang/time.git"
-                                  :git/sha "5104b050e331ff4fadd7488c958bf121ca5c91d9"}}}
+                                  :git/sha "e8940a9dd19391fedc85149f74f91d6850940ada"}}}
 ```
 
 ```clojure
