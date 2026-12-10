@@ -826,4 +826,14 @@
                    :else (zd/zoned-of-instant (parsed-utc-nanos f) (z/zo-id 0))))
                (zd/parse-zoned (str s))))})
 (statics! ["OffsetTime" "java.time.OffsetTime"] {"parse" (fn [s & fmt] (if (seq fmt) (let [f (pfields (first fmt) s)] (zd/ot (u/hmsn->nano (:hour f) (:min f) (:sec f) (:nano f)) (:off f))) (zd/parse-offset-time-iso (str s))))})
-(statics! ["OffsetDateTime" "java.time.OffsetDateTime"] {"parse" (fn [s & fmt] (if (seq fmt) (let [fmt (first fmt) f (pfields fmt s) zone (when (and (impl/jt? fmt) (fmt? fmt)) (impl/field fmt :zone)) off (if (or (:has-off f) (not zone)) (or (:off f) 0) (impl/field (zd/zoned-of-ldt (parsed-ldt f) zone) :off))] (zd/odt (days-from-civil (:year f) (:month f) (:day f)) (u/hmsn->nano (:hour f) (:min f) (:sec f) (:nano f)) off)) (zd/parse-offset-dt-iso s)))})
+(statics! ["OffsetDateTime" "java.time.OffsetDateTime"]
+  {"parse" (fn ([s] (zd/parse-offset-dt-iso s))
+               ([s fmt]
+                (let [f (pfields fmt s)
+                      zone (when (and (impl/jt? fmt) (fmt? fmt)) (impl/field fmt :zone))
+                      off (if (or (:has-off f) (not zone))
+                            (or (:off f) 0)
+                            (impl/field (zd/zoned-of-ldt (parsed-ldt f) zone) :off))]
+                  (zd/odt (days-from-civil (:year f) (:month f) (:day f))
+                          (u/hmsn->nano (:hour f) (:min f) (:sec f) (:nano f))
+                          off))))})

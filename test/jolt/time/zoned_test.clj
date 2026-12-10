@@ -2,6 +2,7 @@
   "Stage 5b gate: ZonedDateTime, OffsetDateTime, OffsetTime, Clock, atZone/atOffset.
   JVM-certified values. Run under JOLT_NO_JAVA_TIME=1."
   (:require [clojure.test :refer [deftest is]]
+            [jolt.time.zones]
             [jolt.time.zoned])
   (:import [java.time ZonedDateTime OffsetDateTime OffsetTime LocalDateTime LocalTime LocalDate Instant ZoneId ZoneOffset Clock]
            [java.time.format DateTimeFormatter]))
@@ -224,3 +225,97 @@
     (is (= 7200 (.get t java.time.temporal.ChronoField/OFFSET_SECONDS)))
     (is (= 37815000000000 (.getLong t java.time.temporal.ChronoField/NANO_OF_DAY)))
     (is (thrown? Exception (.get t java.time.temporal.ChronoField/MONTH_OF_YEAR)))))
+
+;; --- OffsetDateTime fast-path edge cases -------------------------------------
+
+(deftest offset-date-time-parse-and-to-string-edge-cases
+  ;; Fractional seconds (3/6/9 digit grouping), proleptic/extended years, and
+  ;; Z / ±HH / ±HH:MM / ±HH:MM:SS offset formatting + round-trip.
+  (doseq [[input expected]
+          [["0000-02-29T00:00Z"                   "0000-02-29T00:00Z"]
+           ["0005-01-02T03:04:05Z"                "0005-01-02T03:04:05Z"]
+           ["-0001-12-31T23:59:59.5Z"             "-0001-12-31T23:59:59.500Z"]
+           ["-0004-02-29T12:00+00:00:01"          "-0004-02-29T12:00+00:00:01"]
+           ["-0400-02-29T12:00-00:00:01"          "-0400-02-29T12:00-00:00:01"]
+           ["-999999999-01-01T00:00+18:00"        "-999999999-01-01T00:00+18:00"]
+           ["+999999999-12-31T23:59:59.999999999-18:00" "+999999999-12-31T23:59:59.999999999-18:00"]
+           ["2026-07-06T10:59:00.5Z"              "2026-07-06T10:59:00.500Z"]
+           ["2026-07-06T10:59:00.05Z"             "2026-07-06T10:59:00.050Z"]
+           ["2026-07-06T10:59:00.005Z"            "2026-07-06T10:59:00.005Z"]
+           ["2026-07-06T10:59:00.0001Z"           "2026-07-06T10:59:00.000100Z"]
+           ["2026-07-06T10:59:00.000001Z"         "2026-07-06T10:59:00.000001Z"]
+           ["2026-07-06T10:59:00.0000001Z"        "2026-07-06T10:59:00.000000100Z"]
+           ["2026-07-06T10:59:00.000000001Z"      "2026-07-06T10:59:00.000000001Z"]
+           ["2026-07-06T10:59:13.417234+05:30"    "2026-07-06T10:59:13.417234+05:30"]
+           ["2026-07-06T10:59:13.123456789+12:45" "2026-07-06T10:59:13.123456789+12:45"]
+           ["2026-07-06T10:59:13-00:00"           "2026-07-06T10:59:13Z"]
+           ["2026-07-06T10:59:13+00"              "2026-07-06T10:59:13Z"]
+           ["2026-07-06T10:59:13+18:00:00"        "2026-07-06T10:59:13+18:00"]
+           ["2026-07-06T10:59:13-18:00:00"        "2026-07-06T10:59:13-18:00"]
+           ["2026-07-06T10:59:13-17:59:59"        "2026-07-06T10:59:13-17:59:59"]
+           ["2026-07-06T10:59:13+01:23"           "2026-07-06T10:59:13+01:23"]]]
+    (let [o (OffsetDateTime/parse input)]
+      (is (= expected (.toString o)) input)
+      (is (= expected (str o)) input)
+      (is (= o (OffsetDateTime/parse expected)) input)))
+  ;; MIN / MAX constants render and round-trip identically
+  (is (= "-999999999-01-01T00:00+18:00" (.toString OffsetDateTime/MIN)))
+  (is (= "+999999999-12-31T23:59:59.999999999-18:00" (.toString OffsetDateTime/MAX)))
+  ;; CharSequence (non-String) input still works
+  (is (= "2026-07-06T10:59:13.417Z"
+         (.toString (OffsetDateTime/parse (StringBuilder. "2026-07-06T10:59:13.417Z")))))
+  ;; Additional invalid shapes
+  (doseq [bad ["-001-01-01T00:00Z"
+               "-1000000000-01-01T00:00Z"
+               "+1000000000-01-01T00:00Z"
+               "1900-02-29T00:00Z"
+               "-0100-02-29T00:00Z"
+               "2026-04-31T00:00Z"
+               "2026-00-01T00:00Z"
+               "2026-01-00T00:00Z"
+               "2026-07-06T10:59.5Z"
+               "2026-07-06T10:59:13+18:00:01"
+               "2026-07-06T10:59:13-18:00:01"
+               "2026-07-06T10:59:13+18:01"
+               "2026-07-06T10:59:13Z "
+               "2026-07-06T10:59:13+05:00x"]]
+    (is (= "java.time.format.DateTimeParseException" (ex-class-name #(OffsetDateTime/parse bad))) bad)))
+
+(deftest cached-zone-offset-tracks-dst-transitions-and-default-changes
+  ;; America/New_York 2026 DST transitions:
+  ;;   Spring forward: 2026-03-08T07:00:00Z (EST -05:00 -> EDT -04:00)
+  ;;   Fall back:      2026-11-01T06:00:00Z (EDT -04:00 -> EST -05:00)
+  (let [spring (.getEpochSecond (Instant/parse "2026-03-08T07:00:00Z"))
+        fall   (.getEpochSecond (Instant/parse "2026-11-01T06:00:00Z"))
+        ny     (ZoneId/of "America/New_York")
+        off-at (fn [sec] (.getTotalSeconds (.getOffset (OffsetDateTime/now (Clock/fixed (Instant/ofEpochSecond sec) ny)))))]
+    ;; Forward across spring transition (warms window before transition, must flip at exact second)
+    (is (= [-18000 -18000 -18000 -14400 -14400 -14400]
+           (mapv off-at [(- spring 7200) (- spring 3500) (dec spring) spring (inc spring) (+ spring 3600)])))
+    ;; Backward across spring transition
+    (is (= [-14400 -14400 -18000 -18000]
+           (mapv off-at [(+ spring 10) spring (dec spring) (- spring 3600)])))
+    ;; Forward across fall transition
+    (is (= [-14400 -14400 -14400 -18000 -18000 -18000]
+           (mapv off-at [(- fall 7200) (- fall 3500) (dec fall) fall (inc fall) (+ fall 3600)])))
+    ;; Backward across fall transition
+    (is (= [-18000 -18000 -14400 -14400]
+           (mapv off-at [(+ fall 10) fall (dec fall) (- fall 3600)])))
+    ;; Default-zone offset cache follows TimeZone/setDefault AND tracks DST
+    (when (try (java.util.TimeZone/setDefault (java.util.TimeZone/getTimeZone "America/New_York")) true
+               (catch Throwable _ false))
+      (try
+        (is (= [-18000 -18000 -18000 -14400 -14400]
+               (mapv jolt.time.zones/default-zone-offset-at-sec
+                     [(- spring 7200) (- spring 3500) (dec spring) spring (inc spring)])))
+        (is (= [-14400 -14400 -14400 -18000 -18000]
+               (mapv jolt.time.zones/default-zone-offset-at-sec
+                     [(- fall 7200) (- fall 3500) (dec fall) fall (inc fall)])))
+        ;; Switching TimeZone/setDefault invalidates OffsetDateTime/now immediately
+        (java.util.TimeZone/setDefault (java.util.TimeZone/getTimeZone "Asia/Kolkata"))
+        (is (= 19800 (.getTotalSeconds (.getOffset (OffsetDateTime/now)))))
+        (java.util.TimeZone/setDefault (java.util.TimeZone/getTimeZone "UTC"))
+        (is (= 0 (.getTotalSeconds (.getOffset (OffsetDateTime/now)))))
+        (java.util.TimeZone/setDefault (java.util.TimeZone/getTimeZone "America/New_York"))
+        (is (contains? #{-18000 -14400} (.getTotalSeconds (.getOffset (OffsetDateTime/now)))))
+        (finally (java.util.TimeZone/setDefault nil))))))

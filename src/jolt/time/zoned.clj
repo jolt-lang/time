@@ -3,7 +3,8 @@
   atZone/atOffset on LocalDateTime and Instant. Each zoned value keeps an
   underlying LocalDateTime/LocalTime and delegates its date/time arithmetic to it,
   re-wrapping with the same offset/zone."
-  (:require [jolt.time.impl :as impl :refer [civil-from-days days-from-civil]]
+  (:require [jolt.host :as host]
+            [jolt.time.impl :as impl :refer [civil-from-days days-from-civil]]
             [jolt.time.util :as u]
             [jolt.time.enums :as e]
             [jolt.time.local :as l]
@@ -17,6 +18,83 @@
 (def ^:private npd u/nanos-per-day)
 
 (defn- offset-suffix [secs] (z/zo-id secs))
+
+;; Fast ISO-8601 formatting tables (avoids core util's apply/repeat pad helpers
+;; and intermediate string allocations on toString hot paths).
+(def ^:private digits2 (mapv (fn [n] (if (< n 10) (str "0" n) (str n))) (range 100)))
+(def ^:private dash2   (mapv (fn [n] (str "-" (nth digits2 n))) (range 32)))
+(def ^:private colon2  (mapv (fn [n] (str ":" (nth digits2 n))) (range 60)))
+(def ^:private thour   (mapv (fn [n] (str "T" (nth digits2 n))) (range 24)))
+(def ^:private dot1    (mapv (fn [n] (str "." n)) (range 10)))
+(def ^:private years-1970-2099 (mapv str (range 1970 2100)))
+
+(defn- format-iso-year [y]
+  (if (and (>= y 1970) (< y 2100))
+    (nth years-1970-2099 (- y 1970))
+    (cond
+      (and (>= y 0) (<= y 9999))
+      (str (nth digits2 (quot y 100)) (nth digits2 (rem y 100)))
+      (neg? y)
+      (let [ay (- y)]
+        (if (<= ay 9999)
+          (str "-" (nth digits2 (quot ay 100)) (nth digits2 (rem ay 100)))
+          (str "-" ay)))
+      :else
+      (str "+" y))))
+
+(def ^:private last-iso-date (volatile! nil))
+
+(defn- iso-date-str-fast [ed]
+  (let [c @last-iso-date]
+    (if (and c (= ed (nth c 0)))
+      (nth c 1)
+      (let [z2   (+ ed 719468)
+            era  (quot (if (>= z2 0) z2 (- z2 146096)) 146097)
+            doe  (- z2 (* era 146097))
+            yoe  (quot (+ doe (- (quot doe 1460)) (quot doe 36524) (- (quot doe 146096))) 365)
+            y0   (+ yoe (* era 400))
+            doy  (- doe (+ (* 365 yoe) (quot yoe 4) (- (quot yoe 100))))
+            mp   (quot (+ (* 5 doy) 2) 153)
+            d    (+ (- doy (quot (+ (* 153 mp) 2) 5)) 1)
+            mo   (+ mp (if (< mp 10) 3 -9))
+            y    (if (<= mo 2) (inc y0) y0)
+            s    (str (format-iso-year y) (nth dash2 mo) (nth dash2 d))]
+        (vreset! last-iso-date [ed s])
+        s))))
+
+(defn- iso-datetime-offset-str [ed nod off-str]
+  (let [dstr (iso-date-str-fast ed)
+        sod  (quot nod 1000000000)
+        nano (- nod (* sod 1000000000))
+        h    (quot sod 3600)
+        remh (- sod (* h 3600))
+        mi   (quot remh 60)
+        s    (- remh (* mi 60))]
+    (cond
+      (zero? nano)
+      (if (zero? s)
+        (str dstr (nth thour h) (nth colon2 mi) off-str)
+        (str dstr (nth thour h) (nth colon2 mi) (nth colon2 s) off-str))
+
+      (zero? (rem nano 1000000))
+      (let [ms (quot nano 1000000)]
+        (str dstr (nth thour h) (nth colon2 mi) (nth colon2 s)
+             (nth dot1 (quot ms 100)) (nth digits2 (rem ms 100)) off-str))
+
+      (zero? (rem nano 1000))
+      (let [us (quot nano 1000)
+            u1 (quot us 10000)
+            r1 (- us (* u1 10000))]
+        (str dstr (nth thour h) (nth colon2 mi) (nth colon2 s)
+             "." (nth digits2 u1) (nth digits2 (quot r1 100)) (nth digits2 (rem r1 100)) off-str))
+
+      :else
+      (let [n1 (quot nano 100000000) r1 (- nano (* n1 100000000))
+            n2 (quot r1 1000000)     r2 (- r1 (* n2 1000000))
+            n3 (quot r2 10000)       r3 (- r2 (* n3 10000))
+            n4 (quot r3 100)         n5 (- r3 (* n4 100))]
+        (str dstr (nth thour h) (nth colon2 mi) (nth colon2 s)
+             (nth dot1 n1) (nth digits2 n2) (nth digits2 n3) (nth digits2 n4) (nth digits2 n5) off-str)))))
 
 ;; the ZonedDateTime methods below call the OffsetDateTime constructor
 ;; (toOffsetDateTime), which the OffsetDateTime section defines further down.
@@ -68,9 +146,14 @@
     (zdt (u/floor-div local npd) (u/floor-mod local npd) off (z/zone-id id off))))
 
 (defn- zdt->string [x]
-  (let [id (z/zid-id (zdt-zid x)) suf (offset-suffix (zdt-off x))]
-    (str (l/iso-datetime-str (zdt-ed x) (zdt-nod x)) suf
-         (if (or (= id suf) (and (pos? (count id)) (#{\+ \- \Z} (nth id 0)))) "" (str "[" id "]")))))
+  (let [id (z/zid-id (zdt-zid x))
+        suf (z/zo-id (zdt-off x))
+        base (iso-datetime-offset-str (zdt-ed x) (zdt-nod x) suf)]
+    (if (or (= id suf)
+            (and (pos? (count id))
+                 (let [c (nth id 0)] (or (= c \+) (= c \-) (= c \Z)))))
+      base
+      (str base "[" id "]"))))
 
 (declare parse-offset-dt-iso odt->nanos)
 (defn parse-zoned [s]
@@ -188,10 +271,20 @@
   honours a fixed, offset or tick Clock and falls back to the wall clock for
   anything else, so a bare ZoneId argument reads the wall clock in that zone."
   [arg]
-  (let [nanos (* (impl/clock-millis arg) 1000000)
-        [id off0] (z/resolve-zone (now-zone arg))
-        off (z/zone-offset-at-instant id off0 (u/floor-div nanos nps))]
-    [(+ nanos (* off nps)) off]))
+  (if (nil? arg)
+    (let [ms (System/currentTimeMillis)
+          secs (if (>= ms 0) (quot ms 1000) (u/floor-div ms 1000))
+          off (z/default-zone-offset-at-sec secs)]
+      [(+ (* ms 1000000) (* off nps)) off])
+    (let [ms (impl/clock-millis arg)
+          secs (if (>= ms 0) (quot ms 1000) (u/floor-div ms 1000))
+          zone (now-zone arg)
+          off (case (impl/type-of zone)
+                :jolt.time/zone-offset (z/zo-secs zone)
+                :jolt.time/zone-id (z/zone-offset-at-instant (z/zid-id zone) (z/zid-off zone) secs)
+                (let [[id off0] (z/resolve-zone zone)]
+                  (z/zone-offset-at-instant id off0 secs)))]
+      [(+ (* ms 1000000) (* off nps)) off])))
 
 (statics! ["ZonedDateTime" "java.time.ZonedDateTime"]
   {"of" (fn ([ldt zone] (zoned-of-ldt ldt zone))
@@ -205,40 +298,155 @@
    "parse" (fn [s & _] (parse-zoned (str s)))})
 
 ;; --- OffsetDateTime ----------------------------------------------------------
-(defn odt [ed nod off] (impl/value :jolt.time/offset-date-time {:ed ed :nod nod :off off}))
-(defn- odt-ed [x] (impl/field x :ed)) (defn- odt-nod [x] (impl/field x :nod)) (defn- odt-off [x] (impl/field x :off))
+(defn odt [ed nod off]
+  (let [t (host/tagged-table :jolt.time/offset-date-time)]
+    (host/ref-put! t :jolt.time/type :jolt.time/offset-date-time)
+    (host/ref-put! t :ed ed)
+    (host/ref-put! t :nod nod)
+    (host/ref-put! t :off off)
+    t))
+(defn- odt-ed [x] (host/ref-get x :ed))
+(defn- odt-nod [x] (host/ref-get x :nod))
+(defn- odt-off [x] (host/ref-get x :off))
 (defn odt? [x] (= :jolt.time/offset-date-time (impl/type-of x)))
 
-;; ISO_OFFSET_DATE_TIME. The JDK rejects +hhmm because it stops after +hh. Out
-;; of range fields throw here, since the date and time helpers roll them over.
-(def ^:private iso-offset-dt-re
-  #"((\d{4}|-\d{4,9}|\+\d{5,9})-(\d{2})-(\d{2}))[Tt]((\d{2}):(\d{2})(?::(\d{2})(?:\.\d{0,9})?)?)([Zz]|[+-]\d{2}(?::[0-5]\d(?::[0-5]\d)?)?)")
+;; ISO_OFFSET_DATE_TIME single-pass scanner. The JDK rejects +hhmm because it
+;; stops after +hh. Out of range fields throw here, since days-from-civil and
+;; hmsn->nano do not validate ranges.
 (defn- month-length [y m]
   (case (int m)
     2 (if (and (zero? (mod y 4)) (or (pos? (mod y 100)) (zero? (mod y 400)))) 29 28)
     (4 6 9 11) 30
     31))
+
+(def ^:private pow10-table [1 10 100 1000 10000 100000 1000000 10000000 100000000 1000000000])
+
+(defn- parse-2digits [s i]
+  (let [d1 (- (int (nth s i)) 48)
+        d2 (- (int (nth s (inc i))) 48)]
+    (if (and (>= d1 0) (<= d1 9) (>= d2 0) (<= d2 9))
+      (+ (* d1 10) d2)
+      -1)))
+
+(defn- odt-parse-fail! [text why]
+  (throw (host/throwable "java.time.format.DateTimeParseException"
+                         (str "Text '" text "' could not be parsed" why))))
+
+(defn- parse-odt-finish [s text len y mo d h mi sec nano off-i]
+  (when (>= off-i len) (odt-parse-fail! text ""))
+  (let [oc (nth s off-i)
+        off (cond
+              (or (= oc \Z) (= oc \z))
+              (if (= (inc off-i) len) 0 (odt-parse-fail! text ""))
+
+              (or (= oc \+) (= oc \-))
+              (let [sign (if (= oc \-) -1 1)
+                    rlen (- len off-i)]
+                (cond
+                  (= rlen 6)
+                  (let [oh (parse-2digits s (+ off-i 1))
+                        om (if (= \: (nth s (+ off-i 3))) (parse-2digits s (+ off-i 4)) -1)]
+                    (if (and (>= oh 0) (>= om 0) (<= om 59))
+                      (* sign (+ (* oh 3600) (* om 60)))
+                      (odt-parse-fail! text "")))
+
+                  (= rlen 3)
+                  (let [oh (parse-2digits s (+ off-i 1))]
+                    (if (>= oh 0)
+                      (* sign oh 3600)
+                      (odt-parse-fail! text "")))
+
+                  (= rlen 9)
+                  (let [oh (parse-2digits s (+ off-i 1))
+                        om (if (= \: (nth s (+ off-i 3))) (parse-2digits s (+ off-i 4)) -1)
+                        os (if (= \: (nth s (+ off-i 6))) (parse-2digits s (+ off-i 7)) -1)]
+                    (if (and (>= oh 0) (>= om 0) (<= om 59) (>= os 0) (<= os 59))
+                      (* sign (+ (* oh 3600) (* om 60) os))
+                      (odt-parse-fail! text "")))
+
+                  :else (odt-parse-fail! text "")))
+
+              :else (odt-parse-fail! text ""))]
+    (when-not (and (<= 1 mo 12)
+                   (<= 1 d (if (<= d 28) 28 (month-length y mo)))
+                   (< h 24) (< mi 60) (< sec 60))
+      (odt-parse-fail! text ": field value out of range"))
+    (when (> (if (neg? off) (- off) off) 64800)
+      (odt-parse-fail! text ": Zone offset not in valid range: -18:00 to +18:00"))
+    (odt (days-from-civil y mo d)
+         (+ (* (+ (* h 3600) (* mi 60) sec) 1000000000) nano)
+         off)))
+
+(defn- parse-odt-after-year [s text len y pos]
+  (when (or (> (+ pos 13) len)
+            (not= \- (nth s pos))
+            (not= \- (nth s (+ pos 3)))
+            (let [tc (nth s (+ pos 6))] (and (not= tc \T) (not= tc \t)))
+            (not= \: (nth s (+ pos 9))))
+    (odt-parse-fail! text ""))
+  (let [mo (parse-2digits s (+ pos 1))
+        d  (parse-2digits s (+ pos 4))
+        h  (parse-2digits s (+ pos 7))
+        mi (parse-2digits s (+ pos 10))]
+    (when (or (neg? mo) (neg? d) (neg? h) (neg? mi))
+      (odt-parse-fail! text ""))
+    (let [i (+ pos 12)
+          has-sec (= \: (nth s i))]
+      (if has-sec
+        (do
+          (when (> (+ i 4) len) (odt-parse-fail! text ""))
+          (let [sec (parse-2digits s (inc i))]
+            (when (neg? sec) (odt-parse-fail! text ""))
+            (let [j (+ i 3)]
+              (if (= \. (nth s j))
+                (loop [k (inc j) acc 0 nd 0]
+                  (if (and (< k len) (< nd 9))
+                    (let [dv (- (int (nth s k)) 48)]
+                      (if (and (>= dv 0) (<= dv 9))
+                        (recur (inc k) (+ (* acc 10) dv) (inc nd))
+                        (parse-odt-finish s text len y mo d h mi sec (* acc (nth pow10-table (- 9 nd))) k)))
+                    (parse-odt-finish s text len y mo d h mi sec (* acc (nth pow10-table (- 9 nd))) k)))
+                (parse-odt-finish s text len y mo d h mi sec 0 j)))))
+        (parse-odt-finish s text len y mo d h mi 0 0 i)))))
+
 (defn parse-offset-dt-iso
   ([s] (parse-offset-dt-iso s s))
   ;; text is the whole input, for the message, when s is part of it
   ([s text]
-  (let [s (str s)
-        bad! (fn [why] (throw (jolt.host/throwable "java.time.format.DateTimeParseException"
-                                                   (str "Text '" text "' could not be parsed" why))))
-        [_ date y mo d time h mi sec off-text] (or (re-matches iso-offset-dt-re s) (bad! ""))
-        [y mo d h mi] (map parse-long [y mo d h mi])
-        sec (if sec (parse-long sec) 0)
-        off (z/parse-zone-offset (if (#{"Z" "z"} off-text) "Z" off-text))]
-    (when-not (and (<= 1 mo 12) (<= 1 d (month-length y mo)) (< h 24) (< mi 60) (< sec 60))
-      (bad! ": field value out of range"))
-    (when (> (abs off) (* 18 3600))
-      (bad! ": Zone offset not in valid range: -18:00 to +18:00"))
-    (odt (l/parse-iso-date date) (u/parse-hms->nano time) off))))
+   (let [s (if (string? s) s (str s))
+         len (count s)]
+     (when (< len 17) (odt-parse-fail! text ""))
+     (let [c0 (nth s 0)
+           d0 (- (int c0) 48)]
+       (if (and (>= d0 0) (<= d0 9))
+         ;; Common fast path: 4-digit unsigned year
+         (let [d1 (- (int (nth s 1)) 48)
+               d2 (- (int (nth s 2)) 48)
+               d3 (- (int (nth s 3)) 48)]
+           (if (and (>= d1 0) (<= d1 9)
+                    (>= d2 0) (<= d2 9)
+                    (>= d3 0) (<= d3 9))
+             (parse-odt-after-year s text len (+ (* d0 1000) (* d1 100) (* d2 10) d3) 4)
+             (odt-parse-fail! text "")))
+         (if (or (= c0 \-) (= c0 \+))
+           ;; Signed year: -\d{4,9} or +\d{5,9}
+           (let [neg? (= c0 \-)]
+             (loop [j 1 acc 0 nd 0]
+               (if (and (< j len) (<= nd 9))
+                 (let [dv (- (int (nth s j)) 48)]
+                   (if (and (>= dv 0) (<= dv 9))
+                     (recur (inc j) (+ (* acc 10) dv) (inc nd))
+                     (if (and (<= nd 9) (if neg? (>= nd 4) (>= nd 5)))
+                       (parse-odt-after-year s text len (if neg? (- acc) acc) j)
+                       (odt-parse-fail! text ""))))
+                 (odt-parse-fail! text ""))))
+           (odt-parse-fail! text "")))))))
+
 (defn- odt-ldt [x] (l/local-dt (odt-ed x) (odt-nod x)))
 (defn- odt->nanos [x] (- (+ (* (odt-ed x) npd) (odt-nod x)) (* (odt-off x) nps)))
 (defn- orewrap [x ldt] (odt (l/ldt-epoch-day ldt) (l/ldt-nod ldt) (odt-off x)))
 (defn- offset-of-ldt [ldt off] (odt (l/ldt-epoch-day ldt) (l/ldt-nod ldt) (z/parse-zone-offset (if (impl/jt? off) (z/zo-id (z/zo-secs off)) off))))
-(defn- odt->string [x] (str (l/iso-datetime-str (odt-ed x) (odt-nod x)) (offset-suffix (odt-off x))))
+(defn- odt->string [x] (iso-datetime-offset-str (odt-ed x) (odt-nod x) (z/zo-id (odt-off x))))
 
 ;; OffsetDateTime.compareTo: with one offset, the local date-time alone; else the
 ;; instant, with the local date-time breaking a tie
@@ -277,18 +485,60 @@
    "equals" (fn [x o] (boolean (and (impl/jt? o) (odt? o) (= (odt->nanos x) (odt->nanos o)))))
    "hashCode" (fn [x] (hash (odt->nanos x))) "toString" odt->string})
 
+(defn- odt-from-ms-off [ms off]
+  (let [secs (if (>= ms 0) (quot ms 1000) (u/floor-div ms 1000))
+        rem-ms (- ms (* secs 1000))
+        local-secs (+ secs off)
+        ed (if (>= local-secs 0) (quot local-secs 86400) (u/floor-div local-secs 86400))
+        sod (- local-secs (* ed 86400))]
+    (odt ed (+ (* sod 1000000000) (* rem-ms 1000000)) off)))
+
+(defn- now-default-odt []
+  (let [ms (System/currentTimeMillis)
+        secs (if (>= ms 0) (quot ms 1000) (u/floor-div ms 1000))
+        rem-ms (- ms (* secs 1000))
+        off (z/default-zone-offset-at-sec secs)
+        local-secs (+ secs off)
+        ed (if (>= local-secs 0) (quot local-secs 86400) (u/floor-div local-secs 86400))
+        sod (- local-secs (* ed 86400))]
+    (odt ed (+ (* sod 1000000000) (* rem-ms 1000000)) off)))
+
+(defn- now-arg-odt [arg]
+  (if (nil? arg)
+    (now-default-odt)
+    (case (impl/type-of arg)
+      :jolt.time/zone-offset
+      (odt-from-ms-off (System/currentTimeMillis) (z/zo-secs arg))
+
+      :jolt.time/zone-id
+      (let [ms (System/currentTimeMillis)
+            secs (if (>= ms 0) (quot ms 1000) (u/floor-div ms 1000))
+            off (z/zone-offset-at-instant (z/zid-id arg) (z/zid-off arg) secs)]
+        (odt-from-ms-off ms off))
+
+      (let [ms (impl/clock-millis arg)
+            secs (if (>= ms 0) (quot ms 1000) (u/floor-div ms 1000))
+            zone (now-zone arg)
+            off (case (impl/type-of zone)
+                  :jolt.time/zone-offset (z/zo-secs zone)
+                  :jolt.time/zone-id (z/zone-offset-at-instant (z/zid-id zone) (z/zid-off zone) secs)
+                  (let [[id off0] (z/resolve-zone zone)]
+                    (z/zone-offset-at-instant id off0 secs)))]
+        (odt-from-ms-off ms off)))))
+
 (statics! ["OffsetDateTime" "java.time.OffsetDateTime"]
   {"of" (fn ([ldt off] (offset-of-ldt ldt off))
             ([d tm off] (offset-of-ldt (l/local-dt (l/ld-epoch-day d) (l/lt-nano-of-day tm)) off))
             ([y mo d h mi s nano off] (offset-of-ldt (l/local-dt (days-from-civil (u/->long y) (u/->long mo) (u/->long d)) (u/hmsn->nano (u/->long h) (u/->long mi) (u/->long s) (u/->long nano))) off)))
-   "now" (fn [& args] (let [[local off] (now-local-nanos (first args))]
-                        (odt (u/floor-div local npd) (u/floor-mod local npd) off)))
+   "now" (fn ([] (now-default-odt))
+             ([arg] (now-arg-odt arg)))
    "ofInstant" (fn [i zone] (let [nanos (inst/inst-nanos i) [id off0] (z/resolve-zone zone)
                                   off (z/zone-offset-at-instant id off0 (u/floor-div nanos nps)) local (+ nanos (* off nps))]
                               (odt (u/floor-div local npd) (u/floor-mod local npd) off)))
    "MIN" (odt (days-from-civil -999999999 1 1) 0 (* 18 3600))
    "MAX" (odt (days-from-civil 999999999 12 31) (dec npd) (* -18 3600))
-   "parse" (fn [s & _] (parse-offset-dt-iso s))})
+   "parse" (fn ([s] (parse-offset-dt-iso s))
+               ([s _] (parse-offset-dt-iso s)))})
 
 ;; --- OffsetTime --------------------------------------------------------------
 (defn ot [nod off] (impl/value :jolt.time/offset-time {:nod nod :off off}))
