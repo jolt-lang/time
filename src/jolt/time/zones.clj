@@ -60,10 +60,31 @@
       (invalid-zone-offset! "Zone offset not in valid range: -18:00 to +18:00"))
     (zone-offset secs)))
 
+(def ^:private digits2 (mapv (fn [n] (if (< n 10) (str "0" n) (str n))) (range 100)))
+(def ^:private colon2 (mapv (fn [n] (str ":" (nth digits2 n))) (range 60)))
+
+(defn- format-zo-id [secs]
+  (if (zero? secs)
+    "Z"
+    (let [neg (neg? secs)
+          a (if neg (- secs) secs)
+          h (quot a 3600)
+          r (- a (* h 3600))
+          m (quot r 60)
+          s (- r (* m 60))]
+      (if (zero? s)
+        (str (if neg "-" "+") (nth digits2 h) (nth colon2 m))
+        (str (if neg "-" "+") (nth digits2 h) (nth colon2 m) (nth colon2 s))))))
+
+(def ^:private quarter-hour-offsets
+  (mapv (fn [q] (format-zo-id (* (- q 72) 900))) (range 145)))
+
 (defn zo-id [secs]
-  (if (zero? secs) "Z"
-    (let [neg (neg? secs) a (abs secs) h (quot a 3600) m (quot (mod a 3600) 60) s (mod a 60)]
-      (str (if neg "-" "+") (u/pad2 h) ":" (u/pad2 m) (if (zero? s) "" (str ":" (u/pad2 s)))))))
+  (if (zero? secs)
+    "Z"
+    (if (and (zero? (rem secs 900)) (<= -64800 secs) (<= secs 64800))
+      (nth quarter-hour-offsets (+ 72 (quot secs 900)))
+      (format-zo-id secs))))
 
 (defn parse-zone-offset [s]
   (let [s (str s)]
@@ -193,8 +214,9 @@
             (if (or (>= secs spring) (< secs fall)) (+ std dst-saving) std))
       std)))
 
-(defn- fixed-offset-zone? [id] (and (pos? (count id)) (#{\+ \-} (nth id 0))))
-(defn- slash? [id] (boolean (some #(= \/ %) id)))
+(defn- fixed-offset-zone? [id]
+  (and (pos? (count id)) (let [c (nth id 0)] (or (= c \+) (= c \-)))))
+(defn- slash? [id] (boolean (str/index-of id \/)))
 (def ^:private available-zone-ids (delay (set zone-ids/ids)))
 ;; a tz region libc can answer for: CET, NZ and Japan have no slash
 (defn- region? [id] (or (slash? id) (contains? @available-zone-ids id)))
@@ -202,27 +224,73 @@
 (defn- tz-name [id] (get zone-ids/links id id))
 ;; UTC+01:00, GMT-5, UT+11 -> [normalized id, offset]. JDK ids drop a zero offset.
 (defn- prefixed-offset [id]
-  (when-let [[_ pfx sfx] (re-matches #"(UTC|GMT|UT)([+-].+)" id)]
-    (let [secs (parse-zone-offset sfx)]
-      [(if (zero? secs) pfx (str pfx (zo-id secs))) secs])))
+  (when (and (> (count id) 2) (let [c (nth id 0)] (or (= c \U) (= c \G))))
+    (when-let [[_ pfx sfx] (re-matches #"(UTC|GMT|UT)([+-].+)" id)]
+      (let [secs (parse-zone-offset sfx)]
+        [(if (zero? secs) pfx (str pfx (zo-id secs))) secs]))))
 
 ;; ZoneRules.isFixedOffset: an offset id, a UTC/GMT/UT id with or without an
 ;; offset, or a tz zone in Etc/ (directly or through a backward link like GMT0)
 (defn- fixed-zone-id? [id]
   (boolean
    (or (= id "Z") (fixed-offset-zone? id)
-       (re-matches #"(UTC|GMT|UT)([+-].+)?" id)
+       (and (>= (count id) 2)
+            (let [c (nth id 0)] (or (= c \U) (= c \G)))
+            (re-matches #"(UTC|GMT|UT)([+-].+)?" id))
        (str/starts-with? (tz-name id) "Etc/"))))
+
+(def ^:private tz-period-reach 3600)
+
+(defn- fixed-utc-id? [id]
+  (or (= id "Z") (= id "UTC") (= id "GMT") (= id "UT")
+      (= id "Etc/UTC") (= id "Etc/GMT")))
+
+(defn- zone-offset-at-instant-raw [id std secs]
+  (cond
+    (fixed-utc-id? id) 0
+    (fixed-offset-zone? id) (parse-zone-offset id)
+    (region? id) (let [libc (host/tz-offset-seconds (tz-name id) secs)]
+                   (if (some? libc) libc
+                     (if-let [[std2 rule] (dst-zone-table id)]
+                       (dst-offset std2 rule secs)
+                       (get zone-offset-table id std))))
+    :else std))
+
+;; Last-queried region offset validity window: [id from-sec to-sec offset].
+;; Same 1-hour sliding-window invariant as core's inst-time.ss: no IANA zone
+;; transitions twice within an hour, so matching probes <= 3600s apart cover
+;; the interval between them without missing a DST transition.
+(def ^:private last-zone-period (volatile! nil))
 
 (defn zone-offset-at-instant [id std secs]
   (cond
+    (fixed-utc-id? id) 0
     (fixed-offset-zone? id) (parse-zone-offset id)
-    (region? id) (let [libc (host/tz-offset-seconds (tz-name id) secs)]
-                  (if (some? libc) libc
-                    (if-let [[std2 rule] (dst-zone-table id)]
-                      (dst-offset std2 rule secs)
-                      (get zone-offset-table id std))))
-    :else std))
+    :else
+    (let [p @last-zone-period]
+      (if (and p (= id (nth p 0)) (<= (nth p 1) secs) (<= secs (nth p 2)))
+        (nth p 3)
+        (let [off (zone-offset-at-instant-raw id std secs)]
+          (when (region? id)
+            (let [np (cond
+                       (and p (= id (nth p 0)) (= off (nth p 3))
+                            (> secs (nth p 2)) (<= (- secs (nth p 2)) tz-period-reach))
+                       (let [ahead (+ secs tz-period-reach)]
+                         [id (nth p 1)
+                          (if (= off (zone-offset-at-instant-raw id std ahead)) ahead secs)
+                          off])
+
+                       (and p (= id (nth p 0)) (= off (nth p 3))
+                            (< secs (nth p 1)) (<= (- (nth p 1) secs) tz-period-reach))
+                       (let [behind (- secs tz-period-reach)]
+                         [id
+                          (if (= off (zone-offset-at-instant-raw id std behind)) behind secs)
+                          (nth p 2)
+                          off])
+
+                       :else [id secs secs off])]
+              (vreset! last-zone-period np)))
+          off)))))
 (defn zone-offset-at-local [id std lsecs]
   (zone-offset-at-instant id std (- lsecs (zone-offset-at-instant id std lsecs))))
 
@@ -243,10 +311,11 @@
               (contains? #{"Z" "system"} id) ["Z" 0]
               (contains? #{"UTC" "GMT" "UT" "Etc/UTC" "Etc/GMT"} id) [id 0]
               (fixed-offset-zone? id) (let [s (parse-zone-offset id)] [(zo-id s) s])
-              (prefixed-offset id) (prefixed-offset id)
-              :else (let [rid (get short-ids id id)]
-                      (if (region? rid) [rid (or (host/tz-offset-seconds (tz-name rid) 0) (get zone-offset-table rid 0))]
-                          [id 0]))))))
+              :else (if-let [p (prefixed-offset id)]
+                      p
+                      (let [rid (get short-ids id id)]
+                        (if (region? rid) [rid (or (host/tz-offset-seconds (tz-name rid) 0) (get zone-offset-table rid 0))]
+                            [id 0])))))))
 (defn zone-id-of [z] (let [[id off] (resolve-zone z)] (zone-id id off)))
 
 (impl/register-type! :jolt.time/zone-id
@@ -398,15 +467,70 @@
 ;; of its own still answers TZ or the provider here, so nothing changes there.
 ;; The last id checked and what it resolved to: the default changes rarely, and
 ;; checking it against the id set is most of this call's cost.
+(def ^:private has-core-default-tz?
+  (try (string? (.getID (java.util.TimeZone/getDefault)))
+       (catch Throwable _ false)))
+
 (def ^:private last-default (volatile! nil))
 (defn default-zone-id []
-  (let [id (try (.getID (java.util.TimeZone/getDefault)) (catch Exception _ nil))
+  (let [id (when has-core-default-tz? (.getID (java.util.TimeZone/getDefault)))
         [lid lz] @last-default]
     (if (and id (= id lid))
         lz
         (let [z (as-zone-id id)]
           (when z (vreset! last-default [id z]))
           (or z (system-zone-id))))))
+
+(def ^:private min-epoch-sec -31557014167219200)
+(def ^:private max-epoch-sec  31556889864403199)
+
+;; Cached default-zone offset window: [raw-tz-id zone-id from-sec to-sec offset].
+;; Checked against (.getID (TimeZone/getDefault)) on every call so
+;; TimeZone/setDefault and TZ changes take effect immediately, and bounded to a
+;; DST-safe validity window so DST transitions never return a stale offset.
+(def ^:private last-default-offset (volatile! nil))
+
+(defn- default-zone-offset-slow [raw-id secs]
+  (let [z-from-raw (when raw-id (as-zone-id raw-id))
+        z (or z-from-raw (system-zone-id))]
+    (cond
+      (fixed-utc-id? z)
+      (do (when z-from-raw
+            (vreset! last-default-offset [raw-id z min-epoch-sec max-epoch-sec 0]))
+          0)
+
+      (fixed-offset-zone? z)
+      (let [off (parse-zone-offset z)]
+        (when z-from-raw
+          (vreset! last-default-offset [raw-id z min-epoch-sec max-epoch-sec off]))
+        off)
+
+      :else
+      (let [[rid off0] (resolve-zone z)
+            fixed? (fixed-zone-id? rid)
+            off (if fixed? off0 (zone-offset-at-instant-raw rid off0 secs))]
+        (when z-from-raw
+          (let [to (if fixed?
+                     max-epoch-sec
+                     (let [ahead (+ secs tz-period-reach)]
+                       (if (= off (zone-offset-at-instant-raw rid off0 ahead))
+                         ahead
+                         secs)))
+                from (if fixed? min-epoch-sec secs)]
+            (vreset! last-default-offset [raw-id rid from to off])))
+        off))))
+
+(defn default-zone-offset-at-sec
+  "Offset in seconds for the current default zone at epoch second `secs`.
+  Honours TimeZone/setDefault and TZ changes immediately and stays accurate
+  across DST transitions."
+  [secs]
+  (let [raw-id (when has-core-default-tz? (.getID (java.util.TimeZone/getDefault)))
+        c @last-default-offset]
+    (if (and c raw-id (= raw-id (nth c 0))
+             (<= (nth c 2) secs) (<= secs (nth c 3)))
+      (nth c 4)
+      (default-zone-offset-slow raw-id secs))))
 
 (statics! ["ZoneId" "java.time.ZoneId"]
   {"of" (fn ([id] (zone-id-of-strict id))
