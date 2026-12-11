@@ -1,0 +1,205 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.0.21] - 2026-12-09
+
+### Changed
+
+- OffsetDateTime `now` and `toString` are about 3x faster, and `parse` about 11x faster (#43).
+
+## [0.0.20] - 2026-12-01
+
+### Fixed
+
+- Formatting a pattern with `[...]` optional sections prints the section only when the value has every field it names, so `HH:mm:ss[.SSSSSS]` no longer prints a literal `[`.
+- Parsing a pattern with `[...]` optional sections takes the section when the input starts that way and skips it otherwise. `13:00:00.123456` used to parse as `13:00:00.023456`.
+
+## [0.0.19] - 2026-11-26
+
+### Added
+
+- `LocalDate/ofInstant` and `LocalTime/ofInstant`.
+
+## [0.0.18] - 2026-11-17
+
+### Changed
+
+- `ZoneId/of` returns a `ZoneOffset` for `Z` and signed offset ids, so `instance? ZoneOffset` tells offsets from named zones as on the JVM (#35).
+
+### Fixed
+
+- `normalized` and `ZoneRules.isFixedOffset` share one predicate. `isFixedOffset` used to answer true for `CET` and `NZ` and false for `Etc/GMT+5`.
+
+## [0.0.17] - 2026-11-17
+
+### Fixed
+
+- `ZonedDateTime/parse` follows `ISO_ZONED_DATE_TIME`: the offset is required, an optional `[zone]` follows it, the zone has to exist, and anything else throws `DateTimeParseException` (#33). A missing offset used to be read as UTC.
+- `OffsetDateTime/parse` follows `ISO_OFFSET_DATE_TIME`, rejects a colon-less offset such as `+1100`, and throws `DateTimeParseException` on bad input (#31). Seconds in an offset were double-counted before.
+- `ZoneId/of` throws `ZoneRulesException` for an unknown region, where it used to return a zone with UTC rules (#32).
+- Region ids without a slash (`CET`, `NZ`, `Japan`, `EST5EDT`) and prefixed offsets (`UTC+01:00`, `GMT-5`) no longer resolve to offset 0. Backward-linked zones are looked up under their canonical name.
+
+## [0.0.16] - 2026-11-13
+
+### Changed
+
+- Requires jolt v0.8.24 or newer.
+
+### Fixed
+
+- Requiring `jolt.time.fmt` no longer makes `jolt build --tree-shake` skip for every app that uses it (#28).
+
+## [0.0.15] - 2026-11-09
+
+### Added
+
+- `Locale` display names: `getDisplayName`, `getDisplayLanguage`, `getDisplayCountry`, `getDisplayScript` and `getDisplayVariant`, in the default display locale or a given one.
+- `Locale/PRC` and `Locale/TAIWAN`.
+
+### Changed
+
+- Display names cover every language, region and variant the JDK has a locale for and every script it can name, with Traditional Chinese tables (zh-TW, zh-HK and zh-MO).
+- The README says what the bundled locale data covers and that Unicode locale extensions are not modelled.
+
+## [0.0.14] - 2026-11-09
+
+### Added
+
+- `OffsetTime` answers `get`, `getLong` and `isSupported`.
+
+## [0.0.13] - 2026-11-04
+
+### Added
+
+- `TextStyle`, and localized display names for `Month`, `DayOfWeek` and `ChronoField` (including narrow and standalone forms).
+- `Locale` models script and variant, with `getScript`, `getVariant` and `Locale/of`. Number symbols and currency data cover more countries.
+- `FormatStyle` is declared as an enum.
+
+### Changed
+
+- A `Locale` prints as `en_US`, as the JDK's `toString` does.
+- `ZoneId/systemDefault` follows `TimeZone/getDefault`.
+
+### Fixed
+
+- `DateTimeFormatter` `withZone` is honored. The ISO formatters print and parse optional offset and zone sections, and `ZonedDateTime/parse` with `ISO_ZONED_DATE_TIME` keeps the parsed offset and region.
+- `RFC_1123` prints `GMT` and a one-digit day, and `z` prints the short zone name.
+- `appendFraction` reads a field's constant name through `.name`.
+
+## [0.0.12] - 2026-10-17
+
+### Fixed
+
+- `compareTo` on `ZoneOffset`, `ZonedDateTime` and `OffsetDateTime` follows the JDK's ordering, and a value of another type throws `ClassCastException` (#21).
+
+## [0.0.11] - 2026-10-06
+
+### Changed
+
+- The tick dependency excludes `cljs.java-time` (#19, #20).
+
+## [0.0.10] - 2026-09-30
+
+### Added
+
+- `LocalDateTime/ofInstant`, and `LocalDateTime/ofEpochSecond` applies its offset (#18).
+
+### Fixed
+
+- The ISO formatters print the fraction of a second the way java.time does: only when non-zero, up to nine digits, and in groups of three for `ISO_INSTANT` (#17). `withLocale` keeps that behavior.
+
+## [0.0.9] - 2026-09-07
+
+### Added
+
+- The machine's zone is registered as jolt core's default-zone provider, so a date formatted by core and one formatted through java.time name the same zone (#12).
+
+### Changed
+
+- Requires jolt v0.8.2 or newer.
+- `jolt.time.fmt` references `jolt.host/register-extension!` directly, so `jolt build --tree-shake` can follow it (#14).
+
+### Fixed
+
+- `ZoneOffset/of`, `ofTotalSeconds`, `ofHours`, `ofHoursMinutes` and `ofHoursMinutesSeconds` validate component ranges and signs as the JVM does, and `+01:99` no longer parses as `+02:39` (#13).
+
+## [0.0.8] - 2026-09-01
+
+### Added
+
+- The library declares the java.time classes it provides in `:jolt/provides` (#11).
+
+## [0.0.7] - 2026-08-24
+
+### Fixed
+
+- `ZoneId/systemDefault` and `Clock/systemDefaultZone` answer the machine's zone, read from `TZ`, `/etc/localtime` and `/etc/timezone`, where both were fixed to UTC.
+- `LocalDate/now`, `LocalTime/now`, `LocalDateTime/now` and `OffsetDateTime/now` apply the zone or clock they are given, and `ZonedDateTime/now` defaults to the machine's zone. `(t/today)` used to answer the UTC date.
+
+## [0.0.6] - 2026-08-23
+
+### Added
+
+- `(.parse fmt s TemporalQuery)`, which parses strictly.
+- `OffsetTime` parse and `compareTo`, and `X/from` across the temporal types.
+
+### Fixed
+
+- `ZoneOffset/of` and `ZoneId/of` accept only the JVM's id forms and throw `DateTimeException` otherwise.
+- `getAvailableZoneIds` answers the 604-id IANA set instead of 29 legacy ids.
+
+## [0.0.5] - 2026-08-14
+
+### Added
+
+- `DateTimeFormatterBuilder` gains `appendFraction`, `appendOffset` and `parseDefaulting`, and `appendFraction` accepts `MICRO_OF_SECOND`.
+- An EPL-2.0 license.
+
+### Fixed
+
+- The parse walker no longer consumes a fraction twice when the pattern spells it out with an `S` run.
+
+## [0.0.4] - 2026-08-01
+
+### Added
+
+- Number symbols and currency data for 25 locale ids, registered with jolt core.
+- Month and day names registered as core's `:date-names` provider, so `SimpleDateFormat` renders them in an explicit locale.
+
+### Fixed
+
+- `ofLocalizedDate`, `ofLocalizedTime` and `ofLocalizedDateTime` resolve patterns and names per locale instead of using one US-shaped table. The `y` pattern letter means the full year.
+- ROOT's month and day names are abbreviated as CLDR renders them.
+
+## [0.0.3] - 2026-07-30
+
+### Fixed
+
+- Declared two forward-referenced vars, which jolt now reports at compile time (#3).
+
+## [0.0.2] - 2026-07-26
+
+### Added
+
+- `Locale/getDefault`, `Locale/setDefault` and the fuller set of locale constants.
+
+### Changed
+
+- The library keeps only the zone and locale layer. The portable base java.time (util, impl, enums, local, amount, temporal, year, instant) now comes from jolt core.
+- The `deps.edn` test task and the README run `jolt`, not `joltc`.
+
+## [0.0.1] - 2026-07-14
+
+First release of the jolt-lang/time library: the `java.time.*` surface as portable Clojure over jolt's value-semantics seams, with [juxt/tick](https://github.com/juxt/tick) on top.
+
+Requires jolt v0.3.0+ (for the `__register-class-*` seams and Maven dep resolution). tick's full suite passes, along with the java.time conformance rows migrated from jolt's core corpus — 1020 assertions, verified in CI against the v0.3.0 release binary.
+
+```clojure
+{:deps {io.github.jolt-lang/time {:git/tag "v0.0.1" :git/sha "26ae332"}}}
+```
