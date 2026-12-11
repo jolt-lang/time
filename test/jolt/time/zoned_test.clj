@@ -135,6 +135,59 @@
   (is (some? (LocalDateTime/now (ZoneId/of "Australia/Sydney"))))
   (is (some? (OffsetDateTime/now (ZoneId/of "Australia/Sydney")))))
 
+(deftest offset-date-time-now-zone-args
+  ;; Bare ZoneOffset and ZoneId arguments to OffsetDateTime/now take separate
+  ;; fast-path branches in now-arg-odt and compute local date/time via
+  ;; odt-from-ms-off; verify offset, instant proximity, local date, and
+  ;; pre-epoch floor division rather than mere non-nil return values.
+  (let [check-now (fn [zone expected-off-secs]
+                    (let [d0 (LocalDate/now zone)
+                          t0 (.toEpochMilli (Instant/now))
+                          o  (OffsetDateTime/now zone)
+                          t1 (.toEpochMilli (Instant/now))
+                          d1 (LocalDate/now zone)
+                          ms (.toEpochMilli (.toInstant o))]
+                      (is (= expected-off-secs (.getTotalSeconds (.getOffset o))) (str zone))
+                      (is (<= (- t0 5000) ms (+ t1 5000)) (str zone))
+                      (is (or (= d0 (.toLocalDate o)) (= d1 (.toLocalDate o))) (str zone))))]
+    ;; Bare ZoneOffset args (:jolt.time/zone-offset branch)
+    (check-now (ZoneOffset/ofHoursMinutes 5 30) 19800)
+    (check-now (ZoneOffset/ofHours -18) -64800)
+    (check-now (ZoneOffset/ofHours 18) 64800)
+    (check-now ZoneOffset/UTC 0)
+    (check-now (ZoneOffset/ofHoursMinutesSeconds -3 -30 -15) -12615)
+    (check-now (ZoneId/of "+05:30") 19800)
+    ;; Bare fixed ZoneId args (:jolt.time/zone-id branch)
+    (check-now (ZoneId/of "Asia/Kolkata") 19800)
+    (check-now (ZoneId/of "UTC") 0)
+    (check-now (ZoneId/of "UTC+05:30") 19800)
+    (check-now (ZoneId/of "GMT-04:00") -14400)
+    ;; Bare DST ZoneId args (:jolt.time/zone-id branch)
+    (doseq [[id valid-offs] [["Australia/Sydney" #{36000 39600}]
+                             ["America/New_York" #{-18000 -14400}]]]
+      (let [z  (ZoneId/of id)
+            d0 (LocalDate/now z)
+            t0 (.toEpochMilli (Instant/now))
+            o  (OffsetDateTime/now z)
+            t1 (.toEpochMilli (Instant/now))
+            d1 (LocalDate/now z)
+            ms (.toEpochMilli (.toInstant o))
+            off (.getOffset o)]
+        (is (= (.getOffset (.getRules z) (.toInstant o)) off) id)
+        (is (contains? valid-offs (.getTotalSeconds off)) id)
+        (is (<= (- t0 5000) ms (+ t1 5000)) id)
+        (is (or (= d0 (.toLocalDate o)) (= d1 (.toLocalDate o))) id)))
+    ;; Pre-epoch / negative local-secs floor division in odt-from-ms-off
+    (is (= "1969-12-31T19:00:00.500-05:00"
+           (str (OffsetDateTime/now (Clock/fixed (Instant/parse "1970-01-01T00:00:00.500Z")
+                                                 (ZoneOffset/ofHours -5))))))
+    (is (= "1969-12-31T18:59:59.250-05:00"
+           (str (OffsetDateTime/now (Clock/fixed (Instant/parse "1969-12-31T23:59:59.250Z")
+                                                 (ZoneOffset/ofHours -5))))))
+    (is (= "1970-01-01T01:59:59.250+02:00"
+           (str (OffsetDateTime/now (Clock/fixed (Instant/parse "1969-12-31T23:59:59.250Z")
+                                                 (ZoneOffset/ofHours 2))))))))
+
 ;; LocalDateTime/ofInstant and ofEpochSecond read a zone or an offset, so they
 ;; live here rather than in core's LocalDateTime (jolt-lang/jolt#1197). Values
 ;; certified against the JVM.
