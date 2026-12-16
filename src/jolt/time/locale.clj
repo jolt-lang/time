@@ -200,9 +200,7 @@
         (register-point! reg :date-names (for [[id a b] names] [id (merge a b)]))
         (register-point! reg :date-names (for [[id a] names] [id a])))
     (register-point! reg :zone-names
-      (for [id ["en" "en-GB" "zh" "zh-TW" "zh-HK" "zh-Hant" "zh-Hant-TW" "zh-MO" "zh-Hant-HK" "zh-Hant-MO"
-                "zh-Hans-HK" "zh-Hans-MO"]]
-        [id (zone-names id)]))
+      (for [id (distinct (concat zn/locale-ids (keys ld/aliases)))] [id (zone-names id)]))
     (register-point! reg :field-names
       (for [[id spec] (with-aliases ld/display-names)] [id {:names (:field-names spec)}]))
     (register-point! reg :number-symbols nd/number-symbols)

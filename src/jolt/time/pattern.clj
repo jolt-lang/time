@@ -687,9 +687,11 @@
           (nil? c) (- -1 pos)
           (or (= c \+) (= c \-)) (parse-prefixed st s pos pos "")
           (has? "GMT0") (put-zone st (z/zone-id-of-strict "GMT0") (+ pos 4))
-          (has? "UTC") (parse-prefixed st s pos (+ pos 3) "UTC")
+          ;; French has names that start so, with a minus sign of their own (UTC−03:00)
+          (and (has? "UTC") (or (nil? names) (= len (+ pos 3)) (#{\+ \-} (nth s (+ pos 3)))))
+          (parse-prefixed st s pos (+ pos 3) "UTC")
           (has? "GMT") (parse-prefixed st s pos (+ pos 3) "GMT")
-          (has? "UT") (parse-prefixed st s pos (+ pos 2) "UT")
+          (and (has? "UT") (not (has? "UTC"))) (parse-prefixed st s pos (+ pos 2) "UT")
           :else
           (if-let [[id end] (region-at st s pos @table)]
             (if (string? id)

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Chinese time-zone names. `z`, `zzzz`, `v` and `vvvv` print and parse them in a Chinese formatter: Simplified for `zh`, `zh-CN`, `zh-SG` and `zh-Hans`, Traditional for `zh-TW`, `zh-HK`, `zh-MO` and `zh-Hant`. They were English in every locale, and still are in the other languages.
+- Time-zone names in German, French, Spanish, Italian, Japanese, Korean, Dutch, Portuguese, Russian and Chinese. `z`, `zzzz`, `v` and `vvvv` print and parse them, with a country's own where they differ (`fr-CA`, `pt-PT`, `es-MX`, `en-AU`). Chinese is Simplified for `zh`, `zh-CN`, `zh-SG` and `zh-Hans`, Traditional for `zh-TW`, `zh-HK`, `zh-MO` and `zh-Hant`. They were English in every locale, and still are in a language this library has no text for.
 - Traditional Chinese names, eras, quarters, day periods and localized date and time styles. `zh-TW` and `zh-HK` read the Simplified ones.
 - `SimpleDateFormat` prints and parses the same zone names, and takes its AM/PM, era and week rules from the locale, with jolt after 0.8.35.
 - The date and time styles of Simplified Chinese in Singapore (`zh-SG`), Hong Kong (`zh-Hans-HK`) and Macao (`zh-Hans-MO`), and the currency symbols of the last two.
