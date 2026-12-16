@@ -32,7 +32,7 @@
 (deftest amounts-applied
   (is (= "2020-01-01T12:00" (str (.plus (LocalDateTime/of 2020 1 1 10 0) (Duration/ofHours 2)))))
   (is (= "2020-03-01" (str (.plus (LocalDate/of 2020 1 1) (Period/ofMonths 2)))))
-  (is (= "2020-01-04" (str (.addTo (Duration/ofDays 3) (LocalDate/of 2020 1 1)))))
+  (is (= "2020-01-04" (str (.addTo (Period/ofDays 3) (LocalDate/of 2020 1 1)))))
   (is (= "2021-01-01" (str (.addTo (Period/ofYears 1) (LocalDate/of 2020 1 1))))))
 
 (deftest adjusters

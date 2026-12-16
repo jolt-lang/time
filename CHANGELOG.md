@@ -7,8 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.22] - 2026-12-16
+
+### Added
+
+- All of `DateTimeFormatterBuilder`: `parseDefaulting`, `appendValueReduced`, `appendFraction`, `appendText` with a map, `appendOffset`, `padNext`, `optionalStart`/`optionalEnd`, `parseLenient`, `parseCaseInsensitive` and the rest.
+- `withResolverStyle`, `withResolverFields`, `withZone`, `parse` with a `ParsePosition`, `parseBest`, and a `TemporalAccessor` from `parse` with no type given.
+- Every pattern letter the JDK has, era, quarter, day period, week-based and localized zone letters included, with the text of each bundled locale. Every ISO and RFC constant.
+- `ZoneRules` `getValidOffsets`, `getStandardOffset`, `isDaylightSavings` and `getDaylightSavings`; `OffsetTime` arithmetic, fields and adjusters; `Clock` `withZone`, `tickMillis`, `tickSeconds` and `tickMinutes`; `SignStyle`; `Locale/setDefault`.
+
+### Changed
+
+- Requires jolt v0.8.35 or newer, the oldest this is tested on.
+- A formatter's `toString` is the JDK's (`Value(YearOfEra,4,19,EXCEEDS_PAD)'-'...`), not its pattern.
+- A parse is resolved as the JDK's `SMART` style does unless the formatter says otherwise, so text the JDK refuses throws `DateTimeParseException` with its message. A pattern with a date and no time no longer reads as midnight UTC: use `parseDefaulting`.
+- Parsing with a numeric pattern is up to 30% faster, and `ofPattern` keeps the patterns it was last given.
+
 ### Fixed
 
+- `ZonedDateTime` arithmetic follows the clocks. Adding days or months finds the new date's offset, adding hours moves the instant, and an overlap keeps the offset it had. The offset used to stay what it was across a daylight saving change.
+- Equal `OffsetDateTime`s have the same offset as well as the same instant.
+- `ZonedDateTime/of`, `OffsetDateTime/of` and `OffsetTime/of` check their fields.
+- A fixed clock keeps its nanoseconds. Clocks compare and print as the JDK's do.
 - Parsing with a pattern that names the month or the day of week (`MMM`, `MMMM`, `EEE`, `EEEE`) reads the name. `DateTimeFormatter/RFC_1123_DATE_TIME` used to answer a date in the year -1 for any HTTP date.
 
 ## [0.0.21] - 2026-12-09
