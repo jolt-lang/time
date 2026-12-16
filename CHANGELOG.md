@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Parsing with a pattern that names the month or the day of week (`MMM`, `MMMM`, `EEE`, `EEEE`) reads the name. `DateTimeFormatter/RFC_1123_DATE_TIME` used to answer a date in the year -1 for any HTTP date.
+
 ## [0.0.21] - 2026-12-09
 
 ### Changed
