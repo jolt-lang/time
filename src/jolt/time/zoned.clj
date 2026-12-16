@@ -198,9 +198,7 @@
   (let [id (z/zid-id (zdt-zid x))
         suf (z/zo-id (zdt-off x))
         base (iso-datetime-offset-str (zdt-ed x) (zdt-nod x) suf)]
-    (if (or (= id suf)
-            (and (pos? (count id))
-                 (let [c (nth id 0)] (or (= c \+) (= c \-) (= c \Z)))))
+    (if (or (= id suf) (= id "Z") (z/fixed-offset-zone? id))
       base
       (str base "[" id "]"))))
 

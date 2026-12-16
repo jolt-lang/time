@@ -13,100 +13,116 @@
   {""
    {:am-pm ["AM" "PM"]
     :eras [["BCE" "CE"] ["BC" "AD"] ["BCE" "CE"]]
+    :date-format-eras ["BCE" "CE"]
     :quarters [["Q1" "Q2" "Q3" "Q4"] ["Q1" "Q2" "Q3" "Q4"] ["Q1" "Q2" "Q3" "Q4"] ["1" "2" "3" "4"]]
     :day-periods [[0 720 "AM" "AM" "AM"] [720 1440 "PM" "PM" "PM"]]
     :gmt "GMT"}
    "de"
    {:am-pm ["AM" "PM"]
     :eras [["v. Chr." "n. Chr."] ["v. Chr." "n. Chr."] ["v. Chr." "n. Chr."]]
+    :date-format-eras ["v. Chr." "n. Chr."]
     :quarters [["1. Quartal" "2. Quartal" "3. Quartal" "4. Quartal"] ["Q1" "Q2" "Q3" "Q4"] ["1. Quartal" "2. Quartal" "3. Quartal" "4. Quartal"] ["Q1" "Q2" "Q3" "Q4"]]
     :day-periods [[0 0 "Mitternacht" "Mitternacht" "Mitternacht"] [0 300 "nachts" "nachts" "nachts"] [300 600 "morgens" "morgens" "morgens"] [600 720 "vormittags" "vormittags" "vorm."] [720 780 "mittags" "mittags" "mittags"] [780 1080 "nachmittags" "nachmittags" "nachm."] [1080 1440 "abends" "abends" "abends"]]
     :gmt "GMT"}
    "en"
    {:am-pm ["AM" "PM"]
     :eras [["Before Christ" "Anno Domini"] ["BC" "AD"] ["B" "A"]]
+    :date-format-eras ["BC" "AD"]
     :quarters [["1st quarter" "2nd quarter" "3rd quarter" "4th quarter"] ["Q1" "Q2" "Q3" "Q4"] ["1st quarter" "2nd quarter" "3rd quarter" "4th quarter"] ["Q1" "Q2" "Q3" "Q4"]]
     :day-periods [[0 0 "midnight" "midnight" "mi"] [720 720 "noon" "noon" "n"] [360 720 "in the morning" "in the morning" "in the morning"] [720 1080 "in the afternoon" "in the afternoon" "in the afternoon"] [1080 1260 "in the evening" "in the evening" "in the evening"] [1260 360 "at night" "at night" "at night"]]
     :gmt "GMT"}
    "en-GB"
    {:am-pm ["am" "pm"]
     :eras [["Before Christ" "Anno Domini"] ["BC" "AD"] ["B" "A"]]
+    :date-format-eras ["BC" "AD"]
     :quarters [["1st quarter" "2nd quarter" "3rd quarter" "4th quarter"] ["Q1" "Q2" "Q3" "Q4"] ["1st quarter" "2nd quarter" "3rd quarter" "4th quarter"] ["Q1" "Q2" "Q3" "Q4"]]
     :day-periods [[0 0 "midnight" "midnight" "mi"] [720 720 "noon" "noon" "n"] [360 720 "in the morning" "in the morning" "in the morning"] [720 1080 "in the afternoon" "in the afternoon" "in the afternoon"] [1080 1260 "in the evening" "in the evening" "in the evening"] [1260 360 "at night" "at night" "at night"]]
     :gmt "GMT"}
    "en-US"
    {:am-pm ["AM" "PM"]
     :eras [["Before Christ" "Anno Domini"] ["BC" "AD"] ["B" "A"]]
+    :date-format-eras ["BC" "AD"]
     :quarters [["1st quarter" "2nd quarter" "3rd quarter" "4th quarter"] ["Q1" "Q2" "Q3" "Q4"] ["1st quarter" "2nd quarter" "3rd quarter" "4th quarter"] ["Q1" "Q2" "Q3" "Q4"]]
     :day-periods [[0 0 "midnight" "midnight" "mi"] [720 720 "noon" "noon" "n"] [360 720 "in the morning" "in the morning" "in the morning"] [720 1080 "in the afternoon" "in the afternoon" "in the afternoon"] [1080 1260 "in the evening" "in the evening" "in the evening"] [1260 360 "at night" "at night" "at night"]]
     :gmt "GMT"}
    "es"
    {:am-pm ["a. m." "p. m."]
     :eras [["antes de Cristo" "después de Cristo"] ["antes de Cristo" "anno Dómini"] ["a. C." "d. C."]]
+    :date-format-eras ["a. C." "d. C."]
     :quarters [["1.er trimestre" "2.º trimestre" "3.er trimestre" "4.º trimestre"] ["T1" "T2" "T3" "T4"] ["1.er trimestre" "2.º trimestre" "3.er trimestre" "4.º trimestre"] ["T1" "T2" "T3" "T4"]]
     :day-periods [[720 720 "del mediodía" "del mediodía" "del mediodía"] [0 360 "de la madrugada" "de la madrugada" "de la madrugada"] [360 720 "de la mañana" "de la mañana" "de la mañana"] [720 1200 "de la tarde" "de la tarde" "de la tarde"] [1200 1440 "de la noche" "de la noche" "de la noche"]]
     :gmt "GMT"}
    "fr"
    {:am-pm ["AM" "PM"]
     :eras [["avant Jésus-Christ" "après Jésus-Christ"] ["BC" "ap. J.-C."] ["av. J.-C." "ap. J.-C."]]
+    :date-format-eras ["av. J.-C." "ap. J.-C."]
     :quarters [["1er trimestre" "2e trimestre" "3e trimestre" "4e trimestre"] ["T1" "T2" "T3" "T4"] ["1er trimestre" "2e trimestre" "3e trimestre" "4e trimestre"] ["T1" "T2" "T3" "T4"]]
     :day-periods [[0 0 "minuit" "minuit" "minuit"] [720 720 "midi" "midi" "midi"] [0 240 "du matin" "du matin" "nuit"] [240 720 "du matin" "du matin" "mat."] [720 1080 "de l’après-midi" "de l’après-midi" "ap.m."] [1080 1440 "du soir" "du soir" "soir"]]
     :gmt "UTC"}
    "it"
    {:am-pm ["AM" "PM"]
     :eras [["a.C." "d.C."] ["BC" "dopo Cristo"] ["aC" "dC"]]
+    :date-format-eras ["a.C." "d.C."]
     :quarters [["1º trimestre" "2º trimestre" "3º trimestre" "4º trimestre"] ["T1" "T2" "T3" "T4"] ["1º trimestre" "2º trimestre" "3º trimestre" "4º trimestre"] ["T1" "T2" "T3" "T4"]]
     :day-periods [[0 0 "mezzanotte" "mezzanotte" "mezzanotte"] [720 720 "mezzogiorno" "mezzogiorno" "mezzogiorno"] [0 360 "di notte" "di notte" "di notte"] [360 720 "di mattina" "di mattina" "di mattina"] [720 1080 "del pomeriggio" "del pomeriggio" "di pomeriggio"] [1080 1440 "di sera" "di sera" "di sera"]]
     :gmt "GMT"}
    "ja"
    {:am-pm ["午前" "午後"]
     :eras [["紀元前" "西暦"] ["紀元前" "西暦"] ["BC" "AD"]]
+    :date-format-eras ["紀元前" "西暦"]
     :quarters [["第1四半期" "第2四半期" "第3四半期" "第4四半期"] ["Q1" "Q2" "Q3" "Q4"] ["第1四半期" "第2四半期" "第3四半期" "第4四半期"] ["Q1" "Q2" "Q3" "Q4"]]
     :day-periods [[0 0 "真夜中" "真夜中" "真夜中"] [720 720 "正午" "正午" "正午"] [240 720 "朝" "朝" "朝"] [720 960 "昼" "昼" "昼"] [960 1140 "夕方" "夕方" "夕方"] [1140 1380 "夜" "夜" "夜"] [1380 240 "夜中" "夜中" "夜中"]]
     :gmt "GMT"}
    "ko"
    {:am-pm ["오전" "오후"]
     :eras [["기원전" "서기"] ["기원전" "서기"] ["BC" "AD"]]
+    :date-format-eras ["BC" "AD"]
     :quarters [["제 1/4분기" "제 2/4분기" "제 3/4분기" "제 4/4분기"] ["1분기" "2분기" "3분기" "4분기"] ["제 1/4분기" "제 2/4분기" "제 3/4분기" "제 4/4분기"] ["1분기" "2분기" "3분기" "4분기"]]
     :day-periods [[0 0 "자정" "자정" "자정"] [720 720 "정오" "정오" "정오"] [180 360 "새벽" "새벽" "새벽"] [360 720 "오전" "오전" "오전"] [720 1080 "오후" "오후" "오후"] [1080 1260 "저녁" "저녁" "저녁"] [1260 180 "밤" "밤" "밤"]]
     :gmt "GMT"}
    "nl"
    {:am-pm ["a.m." "p.m."]
     :eras [["voor Christus" "na Christus"] ["v. Chr." "n. Chr."] ["v.C." "n.C."]]
+    :date-format-eras ["v.Chr." "n.Chr."]
     :quarters [["1e kwartaal" "2e kwartaal" "3e kwartaal" "4e kwartaal"] ["K1" "K2" "K3" "K4"] ["1e kwartaal" "2e kwartaal" "3e kwartaal" "4e kwartaal"] ["K1" "K2" "K3" "K4"]]
     :day-periods [[0 0 "middernacht" "middernacht" "middernacht"] [0 360 "’s nachts" "’s nachts" "’s nachts"] [360 720 "’s ochtends" "’s ochtends" "’s ochtends"] [720 1080 "’s middags" "’s middags" "’s middags"] [1080 1440 "’s avonds" "’s avonds" "’s avonds"]]
     :gmt "GMT"}
    "pt"
    {:am-pm ["AM" "PM"]
     :eras [["antes de Cristo" "depois de Cristo"] ["a.C." "d.C."] ["a.C." "d.C."]]
+    :date-format-eras ["a.C." "d.C."]
     :quarters [["1º trimestre" "2º trimestre" "3º trimestre" "4º trimestre"] ["T1" "T2" "T3" "T4"] ["1º trimestre" "2º trimestre" "3º trimestre" "4º trimestre"] ["T1" "T2" "T3" "T4"]]
     :day-periods [[0 0 "meia-noite" "meia-noite" "meia-noite"] [720 720 "meio-dia" "meio-dia" "meio-dia"] [0 360 "da madrugada" "da madrugada" "da madrugada"] [360 720 "da manhã" "da manhã" "da manhã"] [720 1140 "da tarde" "da tarde" "da tarde"] [1140 1440 "da noite" "da noite" "da noite"]]
     :gmt "GMT"}
    "ru"
    {:am-pm ["AM" "PM"]
     :eras [["до Рождества Христова" "от Рождества Христова"] ["до н.э." "н.э."] ["до н.э." "н.э."]]
+    :date-format-eras ["до н. э." "н. э."]
     :quarters [["1-й квартал" "2-й квартал" "3-й квартал" "4-й квартал"] ["1-й кв." "2-й кв." "3-й кв." "4-й кв."] ["1-й квартал" "2-й квартал" "3-й квартал" "4-й квартал"] ["1-й кв." "2-й кв." "3-й кв." "4-й кв."]]
     :day-periods [[0 0 "полночь" "полночь" "полн."] [720 720 "полдень" "полдень" "полд."] [240 720 "утра" "утра" "утра"] [720 1080 "дня" "дня" "дня"] [1080 1320 "вечера" "вечера" "веч."] [1320 240 "ночи" "ночи" "ночи"]]
     :gmt "GMT"}
    "zh"
    {:am-pm ["上午" "下午"]
     :eras [["公元前" "公元"] ["公元前" "公元"] ["公元前" "公元"]]
+    :date-format-eras ["公元前" "公元"]
     :quarters [["第一季度" "第二季度" "第三季度" "第四季度"] ["1季度" "2季度" "3季度" "4季度"] ["第一季度" "第二季度" "第三季度" "第四季度"] ["1季度" "2季度" "3季度" "4季度"]]
     :day-periods [[0 0 "午夜" "午夜" "午夜"] [0 300 "凌晨" "凌晨" "凌晨"] [300 480 "清晨" "清晨" "早上"] [480 720 "上午" "上午" "上午"] [720 780 "中午" "中午" "中午"] [780 1140 "下午" "下午" "下午"] [1140 1440 "晚上" "晚上" "晚上"]]
     :gmt "GMT"}
    "zh-TW"
    {:am-pm ["上午" "下午"]
     :eras [["西元前" "西元"] ["西元前" "西元"] ["西元前" "西元"]]
+    :date-format-eras ["西元前" "西元"]
     :quarters [["第1季" "第2季" "第3季" "第4季"] ["第1季" "第2季" "第3季" "第4季"] ["第1季" "第2季" "第3季" "第4季"] ["第1季" "第2季" "第3季" "第4季"]]
     :day-periods [[0 720 "上午" "上午" "上午"] [720 1440 "下午" "下午" "下午"]]
     :gmt "GMT"}
    "zh-HK"
    {:am-pm ["上午" "下午"]
     :eras [["公元前" "公元"] ["公元前" "公元"] ["公元前" "公元"]]
+    :date-format-eras ["公元前" "公元"]
     :quarters [["第1季" "第2季" "第3季" "第4季"] ["Q1" "Q2" "Q3" "Q4"] ["第1季" "第2季" "第3季" "第4季"] ["Q1" "Q2" "Q3" "Q4"]]
     :day-periods [[0 720 "上午" "上午" "上午"] [720 1440 "下午" "下午" "下午"]]
     :gmt "GMT"}})
-(defn text [locale k] (get-in texts [(ld/resolve-id locale) k]))
+(defn text [locale k] (get-in texts [(ld/table-id texts locale) k]))
 
 ;; [first-day-of-week minimal-days] -> the countries that have it
 (def ^:private week-default [7 1])

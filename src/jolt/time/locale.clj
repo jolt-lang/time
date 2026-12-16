@@ -5,9 +5,12 @@
   (:require [clojure.string :as str]
             [jolt.host :as host]
             [jolt.time.impl :as impl]
+            [jolt.time.format-data :as fd]
             [jolt.time.locale-data :as ld]
             [jolt.time.locale-names :as ln]
-            [jolt.time.number-data :as nd]))
+            [jolt.time.number-data :as nd]
+            [jolt.time.zone-names :as zn]
+            [jolt.time.zones :as z]))
 
 (defn- statics! [names members] (doseq [n names] (__register-class-statics! n members)))
 
@@ -125,7 +128,7 @@
    "getDisplayVariant" (fn [l & in] (dn-variants (ln/names (display-in in)) (lf l :variant)))
    "getDisplayName" (fn [l & in] (display-name l (display-in in)))})
 
-;; jolt core's java.text.SimpleDateFormat renders MMM/MMMM/EEE/EEEE through a
+;; jolt core's java.text.SimpleDateFormat renders MMM/MMMM/EEE/EEEE/a/G through a
 ;; :date-names extension point and carries ROOT alone, because core has no locale
 ;; data of its own. Hand it the bundled tables so an explicit locale renders in its
 ;; own language there too, not only through this library's DateTimeFormatter.
@@ -139,10 +142,11 @@
 ;; `resolve` at load time made every app that requires this namespace resolve a
 ;; var by name — which is the one thing `jolt build --tree-shake` cannot follow,
 ;; so it kept every def and the compiler image for all of them.
-;; The same applies to the other two locale-sensitive surfaces core declares:
-;; :number-symbols (String/format's decimal and grouping separators) and
-;; :currency-data (NumberFormat/getCurrencyInstance). All three are fed from the
-;; bundled tables here, because core carries ROOT alone for each.
+;; The same applies to the other locale-sensitive surfaces core declares:
+;; :zone-names (SimpleDateFormat's z and zzzz), :number-symbols (String/format's
+;; decimal and grouping separators) and :currency-data
+;; (NumberFormat/getCurrencyInstance). All are fed from the bundled tables here,
+;; because core carries ROOT alone for each.
 ;;
 ;; A point core does not declare is skipped rather than failing the load, so this
 ;; library keeps working against a jolt that has only some of them.
@@ -165,20 +169,40 @@
 ;; another's table is registered under its own name too
 (defn- with-aliases [m]
   (into m (for [[id target] ld/aliases :when (contains? m target)] [id (get m target)])))
+;; A locale's week as java.util.Calendar counts it, 1 for Sunday.
+(defn- calendar-week [id]
+  (let [[first-day minimal] (fd/week (or (re-find #"(?<=-)[A-Z]{2}$" id) ""))]
+    [(inc (mod first-day 7)) minimal]))
+;; the week is the country's, so a locale that only adds one to a table's id is
+;; registered too
+(defn- date-names-ids []
+  (distinct (concat (keys (with-aliases ld/locales))
+                    (for [id (keys nd/currency) :when (not= "" (ld/resolve-id id))] id))))
+(defn- date-names [id]
+  (let [spec (get ld/locales (ld/resolve-id id))]
+    {:months (:months spec) :months-short (:months-short spec)
+     :days (:days spec) :days-short (:days-short spec)}))
+(defn- zone-names [id]
+  (let [names (zn/locale-of id)]
+    {:name (fn [zone secs full?]
+             (zn/zone-name names zone full?
+                           (if (z/daylight? (get z/short-ids zone zone) secs) :daylight :standard)))
+     :match (fn [text i prefer] (zn/match-name names text i prefer))}))
 (defn- register-locale-points! []
-  (let [reg host/register-extension!]
-    ;; the narrow and standalone forms ride on :date-names: a jolt whose point
-    ;; does not declare those fields refuses the entry, so it falls back to the
-    ;; four it always had
-    (when-not (register-point! reg :date-names
-                (for [[id spec] (with-aliases ld/locales)]
-                  [id (merge {:months (:months spec) :months-short (:months-short spec)
-                              :days (:days spec) :days-short (:days-short spec)}
-                             (get-in ld/display-names [(ld/resolve-id id) :text]))]))
-      (register-point! reg :date-names
-        (for [[id spec] (with-aliases ld/locales)]
-          [id {:months (:months spec) :months-short (:months-short spec)
-               :days (:days spec) :days-short (:days-short spec)}])))
+  (let [reg host/register-extension!
+        names (for [id (date-names-ids)]
+                [id (date-names id)
+                 (get-in ld/display-names [(ld/table-id ld/display-names id) :text])
+                 {:am-pm (fd/text id :am-pm) :eras (fd/text id :date-format-eras) :week (calendar-week id)}])]
+    ;; the fields after the first four ride on :date-names: a jolt whose point
+    ;; does not declare them refuses the entry, so it falls back to those it has
+    (or (register-point! reg :date-names (for [[id a b c] names] [id (merge a b c)]))
+        (register-point! reg :date-names (for [[id a b] names] [id (merge a b)]))
+        (register-point! reg :date-names (for [[id a] names] [id a])))
+    (register-point! reg :zone-names
+      (for [id ["en" "en-GB" "zh" "zh-TW" "zh-HK" "zh-Hant" "zh-Hant-TW" "zh-MO" "zh-Hant-HK" "zh-Hant-MO"
+                "zh-Hans-HK" "zh-Hans-MO"]]
+        [id (zone-names id)]))
     (register-point! reg :field-names
       (for [[id spec] (with-aliases ld/display-names)] [id {:names (:field-names spec)}]))
     (register-point! reg :number-symbols nd/number-symbols)

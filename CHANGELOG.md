@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Chinese time-zone names. `z`, `zzzz`, `v` and `vvvv` print and parse them in a Chinese formatter: Simplified for `zh`, `zh-CN`, `zh-SG` and `zh-Hans`, Traditional for `zh-TW`, `zh-HK`, `zh-MO` and `zh-Hant`. They were English in every locale, and still are in the other languages.
 - Traditional Chinese names, eras, quarters, day periods and localized date and time styles. `zh-TW` and `zh-HK` read the Simplified ones.
+- `SimpleDateFormat` prints and parses the same zone names, and takes its AM/PM, era and week rules from the locale, with jolt after 0.8.35.
+- The date and time styles of Simplified Chinese in Singapore (`zh-SG`), Hong Kong (`zh-Hans-HK`) and Macao (`zh-Hans-MO`), and the currency symbols of the last two.
 - `ZoneId.getDisplayName` answers the zone's name; it returned the id. `ZoneOffset` and `java.util.TimeZone` have `getDisplayName` too.
 
 ### Fixed
@@ -19,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A zone name that is also an id, such as `CET`, parses to the name's zone, `Europe/Paris`.
 - `appendZoneText` with `TextStyle/NARROW` prints the zone's id.
 - A `Clock` is an `InstantSource`.
+- The zone `Zulu` was taken for the offset `Z`: `z` and `zzzz` printed its id, and a `ZonedDateTime` in it printed without it.
+- `ZoneId/of` and `ZoneOffset/of` say what is wrong with an id in the JDK's words, and `ZoneId/of ""` is a `DateTimeException`.
 
 ## [0.0.22] - 2026-12-16
 

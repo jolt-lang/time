@@ -437,7 +437,7 @@
                           (and (not (:case st)) (= (str/lower-case (str a)) (str/lower-case (str b)))))
                       (recur (inc i)))))))))
 
-(defn- names-from [k locale] (get-in ld/display-names [(ld/resolve-id locale) :text k]))
+(defn- names-from [k locale] (get-in ld/display-names [(ld/table-id ld/display-names locale) :text k]))
 (defn- month-or-day-names [f style locale]
   (let [month? (= f "MONTH_OF_YEAR")
         alone? (str/ends-with? style "_STANDALONE")
@@ -606,7 +606,7 @@
 
 ;; --- zones --------------------------------------------------------------------
 (defn- zone-id-string [zone] (if (z/zo? zone) (z/zo-id (z/zo-secs zone)) (z/zid-id zone)))
-(defn- offset-zone? [zone] (or (z/zo? zone) (#{\+ \- \Z} (nth (z/zid-id zone) 0))))
+(defn- offset-zone? [zone] (or (z/zo? zone) (= "Z" (z/zid-id zone)) (z/fixed-offset-zone? (z/zid-id zone))))
 (defn- print-zone-id [{:keys [shown]}]
   (fn [w sb opt]
     (let [zone (:zone w)

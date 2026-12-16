@@ -431,6 +431,6 @@
    (when (nil? locale) (null! "locale"))
    (let [id (.getID ^java.util.TimeZone tz) names (zn/locale-of (loc/locale-id locale))
          named #(zn/zone-name names % (= 1 style) (if daylight? :daylight :standard))]
-     (or (named id) (named (get z/short-ids id id)) id))))
+     (or (named id) id))))
 (host/extend-class! "java.util.TimeZone" {:methods {"getDisplayName" time-zone-name}})
 (statics! ["java.util.TimeZone" "TimeZone"] {"SHORT" 0 "LONG" 1})

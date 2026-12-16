@@ -81,7 +81,7 @@
    "pt-ST" {:decimal-sep ",", :grouping-sep " "}
    "pt-TL" {:decimal-sep ",", :grouping-sep " "}})
 
-(def currency
+(def ^:private measured-currency
   {""       {:symbol "¤", :symbol-sep " ", :symbol-first? true, :frac-digits 2, :decimal-sep ".", :grouping-sep ","}
    "de"     {:symbol "¤", :symbol-sep " ", :symbol-first? false, :frac-digits 2, :decimal-sep ",", :grouping-sep "."}
    "de-CH" {:symbol "CHF", :symbol-sep " ", :symbol-first? true, :frac-digits 2, :decimal-sep ".", :grouping-sep "’"}
@@ -317,12 +317,19 @@
    "zh-SG" {:symbol "$", :symbol-sep "", :symbol-first? true, :frac-digits 2, :decimal-sep ".", :grouping-sep ","}
    "zh-TW" {:symbol "$", :symbol-sep "", :symbol-first? true, :frac-digits 2, :decimal-sep ".", :grouping-sep ","}})
 
+;; a Chinese locale's money is its country's whichever script it names
+(def currency
+  (into measured-currency
+        (concat [["zh-Hant" (measured-currency "zh")] ["zh-Hans" (measured-currency "zh")]]
+                (for [script ["Hans" "Hant"] country ["CN" "HK" "MO" "SG" "TW"]]
+                  [(str "zh-" script "-" country) (measured-currency (str "zh-" country))]))))
+
 (defn symbols-for
   "Number symbols for a locale id, narrowed the same way the pattern tables are."
   [id]
-  (or (get number-symbols id) (get number-symbols (ld/resolve-id id)) (get number-symbols "")))
+  (get number-symbols (ld/table-id number-symbols id)))
 
 (defn currency-for
   "Currency data for a locale id, narrowed the same way."
   [id]
-  (or (get currency id) (get currency (ld/resolve-id id)) (get currency "")))
+  (get currency (ld/table-id currency id)))

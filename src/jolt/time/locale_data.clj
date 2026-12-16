@@ -7,7 +7,7 @@
   as the reference JVM renders it, including ROOT's wide month/day names, which
   CLDR abbreviates (\"Mar\", \"Sat\") rather than spelling out.")
 
-(def locales
+(def ^:private measured
   {""
  {:patterns
   {[:date-time :full] "y MMMM d, EEEE HH:mm:ss zzzz",
@@ -642,27 +642,45 @@
           (= \_ (nth s i)) true
           :else (recur (inc i)))))
 
+;; Simplified Chinese outside the mainland writes the mainland's words with a
+;; twelve-hour clock and its own short date
+(defn- simplified [short-date]
+  (assoc-in (get measured "zh") [:patterns]
+    {[:date-time :full] "y年M月d日EEEE zzzz ah:mm:ss",
+     [:date-time :long] "y年M月d日 z ah:mm:ss",
+     [:date-time :medium] "y年M月d日 ah:mm:ss",
+     [:date-time :short] (str short-date " ah:mm"),
+     [:date :full] "y年M月d日EEEE",
+     [:date :long] "y年M月d日",
+     [:date :medium] "y年M月d日",
+     [:date :short] short-date,
+     [:time :full] "zzzz ah:mm:ss",
+     [:time :long] "z ah:mm:ss",
+     [:time :medium] "ah:mm:ss",
+     [:time :short] "ah:mm"}))
+(def locales
+  (assoc measured "zh-SG" (simplified "dd/MM/yy") "zh-Hans-HK" (simplified "d/M/yy")))
+
 ;; Traditional Chinese is kept as Taiwan and Hong Kong write it; the ids that
-;; name the script, and Macao's, read one of the two (CLDR's parent locales)
+;; name the script, and Macao's, read one of the two (CLDR's parent locales).
+;; Macao's Simplified Chinese is Hong Kong's.
 (def aliases
   {"zh-Hant" "zh-TW" "zh-Hant-TW" "zh-TW"
-   "zh-MO" "zh-HK" "zh-Hant-HK" "zh-HK" "zh-Hant-MO" "zh-HK"})
+   "zh-MO" "zh-HK" "zh-Hant-HK" "zh-HK" "zh-Hant-MO" "zh-HK"
+   "zh-Hans-SG" "zh-SG" "zh-Hans-MO" "zh-Hans-HK"})
 
-(defn resolve-id
-  "Narrow a locale id to the most specific id the tables carry: \"zh-CN\" ->
+(defn table-id
+  "Narrow a locale id to the most specific id TABLE carries: \"zh-CN\" ->
   \"zh\" -> \"\". An id containing an underscore is a malformed language subtag
   (e.g. (Locale. \"en_US\")) and lands on ROOT, matching the JVM."
-  [id]
-  (let [id (or id "")]
-    (cond
-      (contains? locales id) id
-      (contains? aliases id) (get aliases id)
-      (has-underscore? id) ""
-      :else (loop [s id]
-              (if-let [i (last-hyphen s)]
-                (let [p (subs s 0 i)]
-                  (cond (contains? locales p) p (contains? aliases p) (get aliases p) :else (recur p)))
-                "")))))
+  [table id]
+  (loop [s (or id "")]
+    (let [a (get aliases s)]
+      (cond (contains? table s) s
+            (and a (contains? table a)) a
+            (has-underscore? s) ""
+            :else (if-let [i (last-hyphen s)] (recur (subs s 0 i)) "")))))
+(defn resolve-id "The id of the pattern and month tables a locale id reads." [id] (table-id locales id))
 
 (defn pattern
   "Localized pattern for [kind style]; kind :date/:time/:date-time, style
