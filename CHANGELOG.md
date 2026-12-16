@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.22] - 2026-12-16
+
 ### Added
 
 - All of `DateTimeFormatterBuilder`: `parseDefaulting`, `appendValueReduced`, `appendFraction`, `appendText` with a map, `appendOffset`, `padNext`, `optionalStart`/`optionalEnd`, `parseLenient`, `parseCaseInsensitive` and the rest.
