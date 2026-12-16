@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Requires jolt v0.8.35 or newer, the oldest this is tested on.
 - A formatter's `toString` is the JDK's (`Value(YearOfEra,4,19,EXCEEDS_PAD)'-'...`), not its pattern.
 - A parse is resolved as the JDK's `SMART` style does unless the formatter says otherwise, so text the JDK refuses throws `DateTimeParseException` with its message. A pattern with a date and no time no longer reads as midnight UTC: use `parseDefaulting`.
 - Parsing with a numeric pattern is up to 30% faster, and `ofPattern` keeps the patterns it was last given.
