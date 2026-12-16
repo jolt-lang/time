@@ -25,7 +25,7 @@
   (is (= "2021-02" (str (.plusMonths (YearMonth/of 2020 11) 3))))
   (is (= "2020-02-29" (str (.atEndOfMonth (YearMonth/of 2020 2)))))
   (is (= "2020-02-15" (str (.atDay (YearMonth/of 2020 2) 15))))
-  (is (= "2021-01" (str (YearMonth/of 2020 13))))
+  (is (= "2021-01" (str (.plusMonths (YearMonth/of 2020 12) 1))))
   (is (= "2020-05" (str (YearMonth/parse "2020-05"))))
   (is (= (YearMonth/of 2020 2) (YearMonth/of 2020 2)))
   (is (neg? (compare (YearMonth/of 2020 1) (YearMonth/of 2020 2)))))

@@ -299,6 +299,10 @@
           true)
         false))))
 
+;; what a parse has read so far; :zone-name says which of its names the zone was given by
+(defrecord State [pos fields zone zone-name period case strict])
+(def start-state (->State 0 {} nil nil nil true true))
+
 (defn- sign-ok? [sign positive? strict? fixed?]
   (case sign
     :normal (or (not positive?) (not strict?))
@@ -308,10 +312,12 @@
 (defn- put-parsed
   "Sets F, read from TEXT between POS and END."
   [st f v pos end]
-  (let [old (get (:fields st) f)]
+  (let [fields (:fields st) old (get fields f)]
     (if (and old (not= old v))
       (- -1 pos)
-      (assoc st :pos end :fields (assoc (:fields st) f v)))))
+      (->State end (assoc fields f v) (:zone st) (:zone-name st) (:period st) (:case st) (:strict st)))))
+(defn- moved "ST, read up to END." [st end]
+  (->State end (:fields st) (:zone st) (:zone-name st) (:period st) (:case st) (:strict st)))
 
 (defn- scan-digits
   "[value end] of up to MAX digits from I."
@@ -327,12 +333,25 @@
     :reduced (and strict? (or (= later -1) (and (pos? later) (= min max))))
     (or (= later -1) (and (pos? later) (= min max) (= sign :not-negative)))))
 
-(defn- reduced [{:keys [min base]} v width]
+(defn- in-century [{:keys [min base]} v width]
   (if (and (= width min) (>= v 0))
     (let [range (nth pow10 min) y (+ (- base (rem base range)) v)] (if (< y base) (+ y range) y))
     v))
 
-(defn- parse-number [{:keys [k f min max sign later] :as el}]
+(defn- parse-fixed-number
+  "The parser of a number of exactly N digits with no sign, the usual element of a
+  strict pattern; LENIENT is the full one, for a lenient parse."
+  [f n lenient]
+  (fn [st s pos]
+    (if-not (:strict st)
+      (lenient st s pos)
+      (let [end (+ pos n) len (count s)]
+        (loop [i pos acc 0]
+          (if (= i end)
+            (put-parsed st f acc pos end)
+            (let [d (when (< i len) (digit-at s i))]
+              (if d (recur (inc i) (+ (* acc 10) d)) (- -1 pos)))))))))
+(defn- parse-any-number [{:keys [k f min max sign later] :as el}]
   (let [extra (if (pos? later) later 0)
         fixed-strict (fixed-width? el true) fixed-lenient (fixed-width? el false)]
     (fn [st s pos]
@@ -359,7 +378,7 @@
               (and (= signed \-) strict? (zero? v)) fail
               (and (= sign :exceeds-pad) strict? (= signed \+) (<= width min)) fail
               (and (= sign :exceeds-pad) strict? (nil? signed) (> width min)) (- -1 start)
-              (= k :reduced) (put-parsed st f (reduced el v width) start end)
+              (= k :reduced) (put-parsed st f (in-century el v width) start end)
               :else (put-parsed st f (if (= signed \-) (- v) v) start end))))))))
 
 (defn- print-reduced [{:keys [f min max base]}]
@@ -369,6 +388,10 @@
         (do (append-padded sb (rem (abs v) (if (and (>= v base) (< v (+ base short-range))) short-range long-range)) min)
             true)
         false))))
+
+(defn- parse-number [{:keys [k f min max sign later] :as el}]
+  (let [parse (parse-any-number el)]
+    (if (and (= k :number) (= min max) (= sign :not-negative) (<= later 0)) (parse-fixed-number f min parse) parse)))
 
 ;; a fraction is its field's share of the field's range, to nine digits
 (defn- field-size [f] (let [[lo _ hi] (p/field-range f)] [lo (inc (- hi lo))]))
@@ -404,10 +427,10 @@
 (defn- same-text?
   "Is TEXT at POS of S, by the state's case rule?"
   [st s pos text]
-  (let [end (+ pos (count text))]
+  (let [n (count text) end (+ pos n)]
     (and (<= end (count s))
          (loop [i 0]
-           (or (= i (count text))
+           (or (= i n)
                (let [a (nth s (+ pos i)) b (nth text i)]
                  (and (or (= a b)
                           (and (not (:case st)) (= (str/lower-case (str a)) (str/lower-case (str b)))))
@@ -761,7 +784,7 @@
                   true))
        :parse (fn [st s pos]
                 (let [r (parse st s pos)]
-                  (if (integer? r) (assoc st :pos pos) r)))})))
+                  (if (integer? r) (moved st pos) r)))})))
 
 (defn- compile-element [{:keys [k f] :as el} env]
   (let [locale (:locale env)]
@@ -772,7 +795,7 @@
       :week (recur (week-element el (:week env)) env)
       :literal (let [s (:s el) n (count s)]
                  {:print (fn [_ sb _] (.append sb s) true)
-                  :parse (fn [st t pos] (if (same-text? st t pos s) (assoc st :pos (+ pos n)) (- -1 pos)))})
+                  :parse (fn [st t pos] (if (same-text? st t pos s) (moved st (+ pos n)) (- -1 pos)))})
       :text {:print (print-text el locale) :parse (parse-text el locale)}
       :group (compile-group el env)
       :case ((setting :case) (:on? el))
@@ -792,10 +815,61 @@
                    (compile-items (items (add-pattern empty-builder (ld/pattern locale kind style))) env))
       :pad (compile-pad el env compile-element))))
 
+;; --- fixed layouts --------------------------------------------------------------
+;; Most patterns parsed are numbers at fixed places (yyyy-MM-dd HH:mm:ss), which
+;; need none of the machinery above when the text is as long as the pattern.
+(def ^:private slots
+  {"YEAR" 0 "YEAR_OF_ERA" 0 "MONTH_OF_YEAR" 1 "DAY_OF_MONTH" 2 "HOUR_OF_DAY" 3 "MINUTE_OF_HOUR" 4
+   "SECOND_OF_MINUTE" 5})
+(defn- flat-items [els] (mapcat #(if (and (= :group (:k %)) (not (:optional? %))) (flat-items (:items %)) [%]) els))
+(defn- layout
+  "{:length n :chars [[index char]] :numbers {slot [index width]} :era? used-year-of-era}
+  of ELS, or nil when one of them can be of more than one width, is asked for twice,
+  or is no date or time number."
+  [els]
+  (reduce (fn [{:keys [length chars numbers digits?] :as acc} {:keys [k f min s] :as el}]
+            (let [slot (slots f) year? (= slot 0)]
+              (cond
+                (= k :case) acc
+                (= k :literal) (if (and digits? (digit-at s 0))
+                                 (reduced nil)
+                                 (assoc acc :length (+ length (count s)) :digits? false
+                                        :chars (into chars (map-indexed (fn [i c] [(+ length i) c])) s)))
+                (and (= k :number) slot (not (contains? numbers slot))
+                     (if year? (and (= min 4) (= (:sign el) :exceeds-pad)) (adjacent? el)))
+                (assoc acc :length (+ length min) :digits? (or year? digits?)
+                       :numbers (assoc numbers slot [length min]) :era? (or (:era? acc) (= f "YEAR_OF_ERA")))
+                :else (reduced nil))))
+          {:length 0 :chars [] :numbers {} :digits? false :era? false} (flat-items els)))
+(defn- digits-at [s [i n]]
+  (loop [j i acc 0]
+    (if (= j (+ i n)) acc (when-let [d (digit-at s j)] (recur (inc j) (+ (* acc 10) d))))))
+(defn- quick-parser
+  "(fn [text style k]) answering (K epoch-day nano-of-day nil) for a text laid out as
+  ELS with all of it in range, and nil for any other, which takes the full parse;
+  nil when ELS has no fixed layout."
+  [els]
+  (when-let [{:keys [length chars numbers era?]} (layout els)]
+    (let [[y m d h mi s] (map numbers (range 6))
+          date? (boolean (or y m d)) time? (boolean (or h mi s))]
+      (when (and (or date? time?) (or (not date?) (and y m d)) (or (not time?) (and h (or mi (not s)))))
+        (fn [text style k]
+          (when (and (= length (count text)) (if era? (= style :smart) (not= style :lenient))
+                     (every? (fn [e] (= (nth e 1) (nth text (nth e 0)))) chars))
+            (let [ed (when date?
+                       (let [yr (digits-at text y)]
+                         (when-not (and era? (= yr 0)) (p/simple-date yr (digits-at text m) (digits-at text d)))))
+                  nod (when time?
+                        (let [hr (digits-at text h) mn (if mi (digits-at text mi) 0) sec (if s (digits-at text s) 0)]
+                          (when (and mn sec) (p/simple-time hr mn sec nil))))]
+              (when (and (or ed (not date?)) (or nod (not time?))) (k ed nod nil)))))))))
+
 (defn compile-items [els env]
-  (let [els (mapv #(compile-element % env) els)
+  (let [quick (quick-parser els)
+        els (mapv #(compile-element % env) els)
         printers (mapv :print els) parsers (mapv :parse els) n (count els)]
-    {:print (fn [w sb opt]
+    {:quick quick
+     :print (fn [w sb opt]
               (loop [i 0] (or (= i n) (and ((nth printers i) w sb opt) (recur (inc i))))))
      :parse (fn [st s pos]
               (loop [i 0 st st pos pos]
@@ -803,4 +877,3 @@
                   (if (= n 0) (assoc st :pos pos) st)
                   (let [r ((nth parsers i) st s pos)] (if (integer? r) r (recur (inc i) r (:pos r)))))))}))
 
-(def start-state {:pos 0 :fields {} :zone nil :zone-name nil :period nil :case true :strict true})

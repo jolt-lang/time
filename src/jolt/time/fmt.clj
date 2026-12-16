@@ -24,13 +24,14 @@
 ;; {:items :locale :zone :style :keep} and :run, the items compiled for the
 ;; locale the first time they are used. :style is a ResolverStyle, :keep the set
 ;; of fields withResolverFields leaves to resolve.
+(def ^:private fmt-keys [:items :locale :zone :style :keep])
+(defn- run-for [items locale]
+  (delay (pat/compile-items items {:locale (loc/locale-id locale) :week (fd/week (loc/country locale))})))
 (defn- fmt-value [m]
-  (impl/value :jolt.time/dt-formatter
-              (assoc m :run (delay (let [locale (:locale m)]
-                                     (pat/compile-items (:items m) {:locale (loc/locale-id locale)
-                                                                    :week (fd/week (loc/country locale))}))))))
-(defn- fmt-with [f & kvs]
-  (fmt-value (apply assoc (into {} (map (fn [k] [k (impl/field f k)])) [:items :locale :zone :style :keep]) kvs)))
+  (impl/value :jolt.time/dt-formatter (assoc m :run (run-for (:items m) (:locale m)))))
+(defn- fmt-with [f k v]
+  (let [m (assoc (into {} (map (fn [k] [k (impl/field f k)])) fmt-keys) k v)]
+    (if (= k :locale) (fmt-value m) (impl/value :jolt.time/dt-formatter (assoc m :run (impl/field f :run))))))
 (defn- formatter
   ([b] (formatter b (loc/default-locale)))
   ([b locale] (formatter b locale (loc/resolver-style "SMART")))
@@ -121,7 +122,8 @@
   ([text why cause]
    (throw (host/throwable "java.time.format.DateTimeParseException"
                           (str "Text '" (shown-text text) "' could not be parsed" why) cause))))
-(defn- style-key [f] (keyword (str/lower-case (loc/resolver-style-name (impl/field f :style)))))
+(defn- style-key [f]
+  (case (loc/resolver-style-name (impl/field f :style)) "STRICT" :strict "SMART" :smart :lenient))
 (defn- resolved [f st]
   (p/resolve-fields (if (:zone st) st (assoc st :zone (impl/field f :zone))) (style-key f) (impl/field f :keep)))
 (defn- parse-whole
@@ -144,6 +146,17 @@
       (parse-error! (str text) (str " at index " (- -1 st))))
     (.setIndex position (:pos st))
     (resolved f st)))
+(defn- parse-type
+  "Parses TEXT with F for a type: DIRECT makes it of an epoch day, nano of day and
+  offset, each nil when the text has none, and answers nil when it needs more; FROM
+  makes it of the resolved text."
+  [f text direct from]
+  (let [f (check-formatter f) run (run-of f) text (str text) style (style-key f) quick (:quick run)]
+    (or (when-not (impl/field f :keep)
+          (or (when quick (quick text style direct))
+              (let [st ((:parse run) pat/start-state text 0)]
+                (when (and (not (integer? st)) (= (:pos st) (count text))) (p/plain st style direct)))))
+        (parse-whole f text from))))
 (defn- position? [x] (instance? java.text.ParsePosition x))
 (defn- parse-best [f text queries]
   (parse-whole f text
@@ -330,10 +343,22 @@
 (defn- iso-constant [n] (get iso-constants n))
 
 (defn- of-style [date time] (formatter (build {:k :localized :style (localized-style date time)})))
+;; pattern -> {:items :locale :run} of the patterns asked for lately, since a program
+;; tends to call ofPattern with the same few on every use. Emptied when it fills.
+(def ^:private known-patterns (atom {}))
+(defn- pattern-formatter [pattern locale]
+  (let [known (get @known-patterns pattern)
+        known (if (and known (identical? locale (:locale known)))
+                known
+                (let [items (pat/items (pat/add-pattern pat/empty-builder pattern))
+                      made {:items items :locale locale :run (run-for items locale)}]
+                  (swap! known-patterns (fn [m] (assoc (if (>= (count m) 256) {} m) pattern made)))
+                  made))]
+    (impl/value :jolt.time/dt-formatter (assoc known :style (loc/resolver-style "SMART")))))
 (defn- of-pattern [pattern & locale]
   (if (nil? pattern)
     (null! "pattern")
-    (formatter (pat/add-pattern pat/empty-builder (str pattern)) (if (seq locale) (first locale) (loc/default-locale)))))
+    (pattern-formatter (str pattern) (if (seq locale) (first locale) (loc/default-locale)))))
 (statics! ["DateTimeFormatter" "java.time.format.DateTimeFormatter"]
   (assoc iso-constants
          "ofPattern" of-pattern
@@ -344,26 +369,35 @@
 ;; --- the types' parse(text, formatter) ----------------------------------------
 ;; The one-argument form reads the ISO shape with the type's own scanner and, when
 ;; that refuses the text, leaves the error to the JDK's formatter for it.
-(defn- register-parse! [type from iso scan]
+(defn- register-parse! [type direct from iso scan]
   (statics! [type (str "java.time." type)]
     {"parse" (fn ([text] (if (nil? text)
                            (null! "text")
                            (or (try (scan (str text)) (catch RuntimeException _ nil))
                                (parse-whole iso text from))))
-                 ([text f] (parse-whole f text from)))}))
+                 ([text f] (if (nil? text) (null! "text") (parse-type f text direct from))))}))
 
-(register-parse! "LocalDate" #(LocalDate/from %) (iso-constant "ISO_LOCAL_DATE")
+(register-parse! "LocalDate" (fn [ed _ _] (when ed (l/local-date ed)))
+                 #(LocalDate/from %) (iso-constant "ISO_LOCAL_DATE")
                  #(l/local-date (l/parse-iso-date %)))
-(register-parse! "LocalTime" #(LocalTime/from %) (iso-constant "ISO_LOCAL_TIME")
+(register-parse! "LocalTime" (fn [_ nod _] (when nod (l/local-time nod)))
+                 #(LocalTime/from %) (iso-constant "ISO_LOCAL_TIME")
                  #(l/local-time (u/parse-hms->nano %)))
-(register-parse! "LocalDateTime" #(LocalDateTime/from %) (iso-constant "ISO_LOCAL_DATE_TIME")
+(register-parse! "LocalDateTime" (fn [ed nod _] (when (and ed nod) (l/local-dt ed nod)))
+                 #(LocalDateTime/from %) (iso-constant "ISO_LOCAL_DATE_TIME")
                  #(let [i (str/index-of % "T")]
                     (l/local-dt (l/parse-iso-date (subs % 0 i)) (u/parse-hms->nano (subs % (inc i))))))
-(register-parse! "ZonedDateTime" #(ZonedDateTime/from %) (iso-constant "ISO_ZONED_DATE_TIME") zd/parse-zoned)
-(register-parse! "OffsetTime" #(OffsetTime/from %) (iso-constant "ISO_OFFSET_TIME") zd/parse-offset-time-iso)
-(register-parse! "OffsetDateTime" #(OffsetDateTime/from %) (iso-constant "ISO_OFFSET_DATE_TIME") zd/parse-offset-dt-iso)
-(register-parse! "YearMonth" #(YearMonth/from %)
+(register-parse! "ZonedDateTime" (constantly nil)
+                 #(ZonedDateTime/from %) (iso-constant "ISO_ZONED_DATE_TIME") zd/parse-zoned)
+(register-parse! "OffsetTime" (constantly nil)
+                 #(OffsetTime/from %) (iso-constant "ISO_OFFSET_TIME") zd/parse-offset-time-iso)
+(register-parse! "OffsetDateTime" (fn [ed nod off] (when (and ed nod off) (zd/odt ed nod off)))
+                 #(OffsetDateTime/from %) (iso-constant "ISO_OFFSET_DATE_TIME") zd/parse-offset-dt-iso)
+(register-parse! "YearMonth" (constantly nil)
+                 #(YearMonth/from %)
                  (iso (year10 "YEAR") (lit "-") (num2 "MONTH_OF_YEAR")) (constantly nil))
-(register-parse! "Year" #(Year/from %) (iso (year10 "YEAR")) (constantly nil))
-(register-parse! "MonthDay" #(MonthDay/from %)
+(register-parse! "Year" (constantly nil)
+                 #(Year/from %) (iso (year10 "YEAR")) (constantly nil))
+(register-parse! "MonthDay" (constantly nil)
+                 #(MonthDay/from %)
                  (iso (lit "--") (num2 "MONTH_OF_YEAR") (lit "-") (num2 "DAY_OF_MONTH")) (constantly nil))

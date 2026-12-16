@@ -134,21 +134,27 @@
 (defn- zdt->nanos [x] (- (+ (* (zdt-ed x) npd) (zdt-nod x)) (* (zdt-off x) nps)))
 (defn- zdt->ms [x] (u/floor-div (zdt->nanos x) 1000000))
 
+(defn- zone-parts "ZONE's id and standing offset, as [id offset]." [zone]
+  (if (z/zid? zone) [(z/zid-id zone) (z/zid-off zone)] (z/resolve-zone zone)))
+(defn- zone-value "The ZoneId ID at OFF: ZONE itself when that is what it is." [zone id off]
+  (if (and (z/zid? zone) (= off (z/zid-off zone))) zone (z/zone-id id off)))
+(defn- zoned-at
+  "Epoch day ED and nano of day NOD, a local time, in ZONE. One the clocks skipped
+  moves past the gap; one they went back over takes PREFERRED, an offset in seconds,
+  when it is one of the two, else the earlier time's."
+  [ed nod zone preferred]
+  (let [[id off0] (zone-parts zone)
+        info (z/zone-info-at-local id off0 (+ (* ed 86400) (quot nod nps)))]
+    (case (:kind info)
+      :normal (let [off (:offset info)] (zdt ed nod off (zone-value zone id off)))
+      :overlap (let [off (if (= preferred (:new info)) (:new info) (:old info))]
+                 (zdt ed nod off (zone-value zone id off)))
+      (let [local (+ nod (* (- (:new info) (:old info)) nps))]
+        (zdt (+ ed (u/floor-div local npd)) (u/floor-mod local npd) (:new info) (zone-value zone id (:new info)))))))
 (defn zoned-of-ldt
-  "LDT in ZONE. A local time the clocks skipped moves past the gap; one they went
-  back over takes PREFERRED, an offset in seconds, when it is one of the two, else
-  the earlier time's."
+  "LDT in ZONE, as zoned-at resolves it."
   ([ldt zone] (zoned-of-ldt ldt zone nil))
-  ([ldt zone preferred]
-   (let [[id off0] (z/resolve-zone zone)
-         lsecs (+ (* (l/ldt-epoch-day ldt) 86400) (u/floor-div (l/ldt-nod ldt) nps))
-         info (z/zone-info-at-local id off0 lsecs)
-         {:keys [old new]} info
-         at (fn [ldt off] (zdt (l/ldt-epoch-day ldt) (l/ldt-nod ldt) off (z/zone-id id off)))]
-     (case (:kind info)
-       :gap (at (l/ldt-plus-nanos ldt (* (- new old) nps)) new)
-       :overlap (at ldt (if (= preferred new) new old))
-       (at ldt (:offset info))))))
+  ([ldt zone preferred] (zoned-at (l/ldt-epoch-day ldt) (l/ldt-nod ldt) zone preferred)))
 (defn zoned-of-instant [nanos zone]
   (let [[id off0] (z/resolve-zone zone)
         off (z/zone-offset-at-instant id off0 (u/floor-div nanos nps))
@@ -159,7 +165,20 @@
 ;; fields (a day, a month, withHour) finds the new local time's offset, keeping
 ;; the one it had in an overlap; an amount of time moves the instant.
 (defn- rewrap [x ldt] (zoned-of-ldt ldt (zdt-zid x) (zdt-off x)))
-(defn- plus-nanos [x nanos] (zoned-of-instant (+ (zdt->nanos x) nanos) (zdt-zid x)))
+;; LocalDate's plusDays answers for a day past the last one there is
+(defn- plus-days [x n]
+  (let [ed (+ (zdt-ed x) n)
+        ed (if (<= -365243219162 ed 365241780471) ed (l/ld-epoch-day (.plusDays (l/local-date (zdt-ed x)) n)))]
+    (zoned-at ed (zdt-nod x) (zdt-zid x) (zdt-off x))))
+(defn- plus-nanos [x nanos]
+  (let [local (+ (zdt-nod x) nanos)
+        ed (+ (zdt-ed x) (u/floor-div local npd)) nod (u/floor-mod local npd)
+        zone (zdt-zid x) off (zdt-off x)
+        new (z/zone-offset-at-instant (z/zid-id zone) (z/zid-off zone) (- (+ (* ed 86400) (quot nod nps)) off))]
+    (if (= new off)
+      (zdt ed nod off zone)
+      (let [local (+ nod (* (- new off) nps))]
+        (zdt (+ ed (u/floor-div local npd)) (u/floor-mod local npd) new (zone-value zone (z/zid-id zone) new))))))
 (def ^:private time-units #{"NANOS" "MICROS" "MILLIS" "SECONDS" "MINUTES" "HOURS" "HALF_DAYS"})
 (defn- unit-label [unit]
   (u/upper (cond (string? unit) unit
@@ -241,9 +260,9 @@
     "toLocalDateTime" (fn [x] (zdt-ldt x))
     "toOffsetDateTime" (fn [x] (odt (zdt-ed x) (zdt-nod x) (zdt-off x)))
     "toEpochSecond" (fn [x] (u/floor-div (zdt->ms x) 1000))
-    "plusDays" (fn [x n] (rewrap x (l/local-dt (+ (zdt-ed x) (u/->long n)) (zdt-nod x))))
-    "minusDays" (fn [x n] (rewrap x (l/local-dt (- (zdt-ed x) (u/->long n)) (zdt-nod x))))
-    "plusWeeks" (fn [x n] (rewrap x (l/local-dt (+ (zdt-ed x) (* 7 (u/->long n))) (zdt-nod x))))
+    "plusDays" (fn [x n] (plus-days x (u/->long n)))
+    "minusDays" (fn [x n] (plus-days x (- (u/->long n))))
+    "plusWeeks" (fn [x n] (plus-days x (* 7 (u/->long n))))
     "plusMonths" (fn [x n] (rewrap x (t/plus-unit (zdt-ldt x) (u/->long n) "MONTHS")))
     "minusMonths" (fn [x n] (rewrap x (t/plus-unit (zdt-ldt x) (- (u/->long n)) "MONTHS")))
     "plusYears" (fn [x n] (rewrap x (t/plus-unit (zdt-ldt x) (u/->long n) "YEARS")))
@@ -291,35 +310,44 @@
     (some? arg) arg
     :else (z/default-zone-id)))
 
+(defn- clock-nanos
+  "The epoch nanos a Clock reads, or the wall clock's for anything else, so a bare
+  ZoneId argument reads the wall clock in that zone."
+  [c]
+  (if (and (impl/jt? c) (= :jolt.time/clock (impl/type-of c)))
+    (case (impl/field c :kind)
+      :fixed (impl/field c :nanos)
+      :offset (+ (clock-nanos (impl/field c :base)) (impl/field c :nanos))
+      :tick (let [nanos (clock-nanos (impl/field c :base))] (- nanos (u/floor-mod nanos (impl/field c :nanos))))
+      (* (System/currentTimeMillis) 1000000))
+    (* (System/currentTimeMillis) 1000000)))
+
 (defn- now-local-nanos
-  "[local-nanos offset-seconds] for a Clock / zone designator / nil. clock-millis
-  honours a fixed, offset or tick Clock and falls back to the wall clock for
-  anything else, so a bare ZoneId argument reads the wall clock in that zone."
+  "[local-nanos offset-seconds] for a Clock / zone designator / nil."
   [arg]
   (if (nil? arg)
     (let [ms (System/currentTimeMillis)
           secs (if (>= ms 0) (quot ms 1000) (u/floor-div ms 1000))
           off (z/default-zone-offset-at-sec secs)]
       [(+ (* ms 1000000) (* off nps)) off])
-    (let [ms (impl/clock-millis arg)
-          secs (if (>= ms 0) (quot ms 1000) (u/floor-div ms 1000))
+    (let [nanos (clock-nanos arg)
+          secs (u/floor-div nanos nps)
           zone (now-zone arg)
           off (case (impl/type-of zone)
                 :jolt.time/zone-offset (z/zo-secs zone)
                 :jolt.time/zone-id (z/zone-offset-at-instant (z/zid-id zone) (z/zid-off zone) secs)
                 (let [[id off0] (z/resolve-zone zone)]
                   (z/zone-offset-at-instant id off0 secs)))]
-      [(+ (* ms 1000000) (* off nps)) off])))
+      [(+ nanos (* off nps)) off])))
 
 (statics! ["ZonedDateTime" "java.time.ZonedDateTime"]
   {"of" (fn ([ldt zone] (zoned-of-ldt ldt zone))
             ([d tm zone] (zoned-of-ldt (l/local-dt (l/ld-epoch-day d) (l/lt-nano-of-day tm)) zone))
-            ([y mo d h mi s nano zone] (zoned-of-ldt (l/local-dt (days-from-civil (u/->long y) (u/->long mo) (u/->long d))
-                                                                 (u/hmsn->nano (u/->long h) (u/->long mi) (u/->long s) (u/->long nano))) zone)))
+            ([y mo d h mi s nano zone] (zoned-of-ldt (java.time.LocalDateTime/of y mo d h mi s nano) zone)))
    "ofInstant" (fn ([i zone] (zoned-of-instant (inst/inst-nanos i) zone))
                    ([ldt _off zone] (zoned-of-ldt ldt zone)))
    "now" (fn [& args] (let [clk (first args)]
-                       (zoned-of-instant (* (impl/clock-millis clk) 1000000) (now-zone clk))))
+                       (zoned-of-instant (clock-nanos clk) (now-zone clk))))
    "parse" (fn [s & _] (parse-zoned (str s)))})
 
 ;; --- OffsetDateTime ----------------------------------------------------------
@@ -543,20 +571,13 @@
             off (z/zone-offset-at-instant (z/zid-id arg) (z/zid-off arg) secs)]
         (odt-from-ms-off ms off))
 
-      (let [ms (impl/clock-millis arg)
-            secs (if (>= ms 0) (quot ms 1000) (u/floor-div ms 1000))
-            zone (now-zone arg)
-            off (case (impl/type-of zone)
-                  :jolt.time/zone-offset (z/zo-secs zone)
-                  :jolt.time/zone-id (z/zone-offset-at-instant (z/zid-id zone) (z/zid-off zone) secs)
-                  (let [[id off0] (z/resolve-zone zone)]
-                    (z/zone-offset-at-instant id off0 secs)))]
-        (odt-from-ms-off ms off)))))
+      (let [[local off] (now-local-nanos arg)]
+        (odt (u/floor-div local npd) (u/floor-mod local npd) off)))))
 
 (statics! ["OffsetDateTime" "java.time.OffsetDateTime"]
   {"of" (fn ([ldt off] (offset-of-ldt ldt off))
             ([d tm off] (offset-of-ldt (l/local-dt (l/ld-epoch-day d) (l/lt-nano-of-day tm)) off))
-            ([y mo d h mi s nano off] (offset-of-ldt (l/local-dt (days-from-civil (u/->long y) (u/->long mo) (u/->long d)) (u/hmsn->nano (u/->long h) (u/->long mi) (u/->long s) (u/->long nano))) off)))
+            ([y mo d h mi s nano off] (offset-of-ldt (java.time.LocalDateTime/of y mo d h mi s nano) off)))
    "now" (fn ([] (now-default-odt))
              ([arg] (now-arg-odt arg)))
    "ofInstant" (fn [i zone] (let [nanos (inst/inst-nanos i) [id off0] (z/resolve-zone zone)
@@ -605,7 +626,8 @@
     (ot (u/parse-hms->nano (subs s 0 op)) (z/parse-zone-offset (subs s op)))))
 (statics! ["OffsetTime" "java.time.OffsetTime"]
   {"of" (fn ([tm off] (ot (l/lt-nano-of-day tm) (zo-secs* off)))
-            ([h m s nano off] (ot (u/hmsn->nano (u/->long h) (u/->long m) (u/->long s) (u/->long nano)) (zo-secs* off))))
+            ([h m s nano off] (ot (l/lt-nano-of-day (java.time.LocalTime/of h m s nano)) (zo-secs* off))))
+   "now" (fn ([] (.toOffsetTime (now-default-odt))) ([arg] (.toOffsetTime (now-arg-odt arg))))
    "parse" (fn [s & _] (parse-offset-time-iso s))
    "MIN" (ot 0 (* 18 3600))
    "MAX" (ot (dec npd) (* -18 3600))})
@@ -687,26 +709,54 @@
 (from! "ZoneOffset" :jolt.time/zone-offset #(some-> (off-of %) z/zone-offset))
 
 ;; --- Clock -------------------------------------------------------------------
-(defn- clock [kind ms zone base] (impl/value :jolt.time/clock {:kind kind :ms ms :zone zone :base base}))
-(defn- clk-millis [c]
-  (case (impl/field c :kind)
-    :fixed (impl/field c :ms)
-    :offset (+ (clk-millis (impl/field c :base)) (impl/field c :ms))
-    :tick (let [base (impl/field c :base) dm (impl/field c :ms) m (clk-millis base)] (if (pos? dm) (* (u/floor-div m dm) dm) m))
-    (System/currentTimeMillis)))
+;; :ms is what core's clock-millis reads; a fixed clock also keeps its nanos.
+(defn- clock [kind ms zone base extra]
+  (impl/value :jolt.time/clock (merge {:kind kind :ms ms :zone zone :base base} extra)))
+(defn- clock->string [c]
+  (let [base (impl/field c :base) amount #(java.time.Duration/ofNanos (impl/field c :nanos))]
+    (case (impl/field c :kind)
+      :fixed (str "FixedClock[" (inst/instant (impl/field c :nanos)) "," (impl/field c :zone) "]")
+      :offset (str "OffsetClock[" base "," (amount) "]")
+      :tick (str "TickClock[" base "," (amount) "]")
+      (str "SystemClock[" (impl/field c :zone) "]"))))
+(defn- clock-key [c] (mapv #(impl/field c %) [:kind :nanos :zone :base]))
 (impl/register-type! :jolt.time/clock
-  {:eq (fn [a b] (= (impl/field a :ms) (impl/field b :ms))) :hash (fn [_] 0) :str (fn [_] "Clock") :cmp nil
+  {:eq (fn [a b] (= (clock-key a) (clock-key b))) :hash (fn [c] (hash (clock-key c))) :str clock->string :cmp nil
    :classes #{"java.time.Clock" "Clock"}})
+(defn- clock-zone [x] (or (zone-of x) (z/zone-id-of x)))
+(defn- with-clock-zone [c zone]
+  (clock (impl/field c :kind) (impl/field c :ms) zone
+         (some-> (impl/field c :base) (with-clock-zone zone)) {:nanos (impl/field c :nanos)}))
 (__register-class-methods! :jolt.time/clock
-  {"instant" (fn [c] (inst/instant (* (clk-millis c) 1000000))) "millis" (fn [c] (clk-millis c))
-   "getZone" (fn [c] (impl/field c :zone)) "toString" (fn [_] "Clock")})
+  {"instant" (fn [c] (inst/instant (clock-nanos c)))
+   "millis" (fn [c] (u/floor-div (clock-nanos c) 1000000))
+   "getZone" (fn [c] (impl/field c :zone))
+   "withZone" (fn [c zone] (with-clock-zone c (clock-zone zone)))
+   "equals" (fn [c o] (= c o)) "hashCode" (fn [c] (hash c)) "toString" clock->string})
+(defn- system-clock [zone] (clock :system 0 zone nil nil))
+(defn- derived-clock [kind clk dur]
+  (let [nanos (a/dur-total-nanos dur)]
+    (clock kind (u/floor-div nanos 1000000) (impl/field clk :zone) clk {:nanos nanos})))
+(defn- tick-clock [clk dur]
+  (let [nanos (a/dur-total-nanos dur)]
+    (cond (neg? nanos) (throw (jolt.host/throwable "java.lang.IllegalArgumentException" "Tick duration must not be negative"))
+          (not (or (zero? (rem nanos 1000000)) (zero? (rem 1000000000 nanos))))
+          (throw (jolt.host/throwable "java.lang.IllegalArgumentException" "Invalid tick duration"))
+          (<= nanos 1) clk
+          :else (derived-clock :tick clk dur))))
 (statics! ["Clock" "java.time.Clock"]
-  {"systemUTC" (fn [] (clock :system 0 (z/zone-id "Z" 0) nil))
-   "systemDefaultZone" (fn [] (clock :system 0 (z/zone-id-of (z/default-zone-id)) nil))
-   "system" (fn [zone] (clock :system 0 (z/zone-id-of zone) nil))
-   "fixed" (fn [i zone] (clock :fixed (u/floor-div (inst/inst-nanos i) 1000000) (z/zone-id-of zone) nil))
-   "offset" (fn [clk dur] (clock :offset (u/floor-div (a/dur-total-nanos dur) 1000000) (impl/field clk :zone) clk))
-   "tick" (fn [clk dur] (clock :tick (u/floor-div (a/dur-total-nanos dur) 1000000) (impl/field clk :zone) clk))})
+  {"systemUTC" (fn [] (system-clock (z/zone-offset 0)))
+   "systemDefaultZone" (fn [] (system-clock (z/zone-id-of (z/default-zone-id))))
+   "system" (fn [zone] (system-clock (clock-zone zone)))
+   "fixed" (fn [i zone] (let [nanos (inst/inst-nanos i)]
+                          (clock :fixed (u/floor-div nanos 1000000) (clock-zone zone) nil {:nanos nanos})))
+   "offset" (fn [clk dur] (if (zero? (a/dur-total-nanos dur)) clk (derived-clock :offset clk dur)))
+   "tick" tick-clock
+   "tickMillis" (fn [zone] (tick-clock (system-clock (clock-zone zone)) (java.time.Duration/ofMillis 1)))
+   "tickSeconds" (fn [zone] (tick-clock (system-clock (clock-zone zone)) (java.time.Duration/ofSeconds 1)))
+   "tickMinutes" (fn [zone] (tick-clock (system-clock (clock-zone zone)) (java.time.Duration/ofMinutes 1)))})
+(statics! ["Instant" "java.time.Instant"]
+  {"now" (fn ([] (inst/instant (clock-nanos nil))) ([clk] (inst/instant (clock-nanos clk))))})
 
 ;; --- zone-aware `now` for the core value types --------------------------------
 (statics! ["LocalDate" "java.time.LocalDate"]

@@ -525,12 +525,42 @@
   (impl/value :jolt.time/parsed
               {:fields (:fields r) :zone (:zone r) :zone-name (:zone-name r) :date (:date r) :time (:time r) :days (or (:days r) 0)}))
 
-(defn resolve-fields
-  "The resolved TemporalAccessor of R (fields, zone, day period) under STYLE, one
-  of :strict, :smart and :lenient; KEEP, a set of fields or nil, the only ones
-  resolved."
-  [r style keep]
-  (-> (if keep (update r :fields select-keys keep) r)
+(defn simple-date
+  "The epoch day YEAR, MONTH and DAY name when all three are there and in range."
+  [y m d]
+  (when (and y m d (<= -999999999 y 999999999) (<= 1 m 12) (<= 1 d 31) (or (<= d 28) (<= d (u/len-of-month y m))))
+    (days-from-civil y m d)))
+(defn simple-time
+  "The nano of day the time fields name, from the hour down with none skipped, all in range."
+  [h mi s n]
+  (when (and h (<= 0 h 23)
+             (if mi (<= 0 mi 59) (not (or s n)))
+             (if s (<= 0 s 59) (not n))
+             (or (nil? n) (<= 0 n 999999999)))
+    (u/hmsn->nano h (or mi 0) (or s 0) (or n 0))))
+(defn plain
+  "The usual parse resolved straight away: a year, month and day, a time from its
+  hour down, or both, with or without an offset and a day of the week that agrees,
+  when all of it is in range. Answers (K epoch-day nano-of-day offset), or nil for
+  anything that takes the resolver, every error included."
+  [r style k]
+  (let [fs (:fields r) f #(get fs %)]
+    (when-not (or (:period r) (= style :lenient))
+      (let [yoe (when (= style :smart) (f "YEAR_OF_ERA"))
+            y (if yoe (when (pos? yoe) yoe) (f "YEAR"))
+            m (f "MONTH_OF_YEAR") d (f "DAY_OF_MONTH")
+            h (f "HOUR_OF_DAY") mi (f "MINUTE_OF_HOUR") s (f "SECOND_OF_MINUTE") n (f "NANO_OF_SECOND")
+            off (f "OFFSET_SECONDS") dow (f "DAY_OF_WEEK")
+            date (simple-date y m d) time (simple-time h mi s n)
+            used (+ (if date 3 0) (if dow 1 0) (if off 1 0)
+                    (if time (+ 1 (if mi 1 0) (if s 1 0) (if n 1 0)) 0))]
+        (when (and (or date time) (= used (count fs))
+                   (or (nil? off) (<= -64800 off 64800))
+                   (or (nil? dow) (and date (= dow (l/ld-dow date)))))
+          (k date time off))))))
+
+(defn- resolve-all [r style]
+  (-> r
       instant-fields
       (iso-date style)
       (iso-time style)
@@ -541,6 +571,17 @@
       fractions
       instant
       parsed-value))
+(defn resolve-fields
+  "The resolved TemporalAccessor of R (fields, zone, day period) under STYLE, one
+  of :strict, :smart and :lenient; KEEP, a set of fields or nil, the only ones
+  resolved."
+  [r style keep]
+  (let [r (if keep (update r :fields select-keys keep) r)]
+    (or (plain r style
+               (fn [date time off]
+                 (parsed-value (instant (assoc r :date date :time time
+                                               :fields (if off {"OFFSET_SECONDS" off} {}))))))
+        (resolve-all r style))))
 
 ;; --- java.time.format.Parsed --------------------------------------------------
 (defn parsed? [x] (= :jolt.time/parsed (impl/type-of x)))
