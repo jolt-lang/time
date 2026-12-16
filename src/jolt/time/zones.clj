@@ -177,7 +177,7 @@
    "Australia/Sydney" [36000 :au] "Australia/Melbourne" [36000 :au] "Australia/Adelaide" [34200 :au]
    "Pacific/Auckland" [43200 :nz]})
 
-(def ^:private short-ids
+(def short-ids
   {"ACT" "Australia/Darwin" "AET" "Australia/Sydney" "AGT" "America/Argentina/Buenos_Aires"
    "ART" "Africa/Cairo" "AST" "America/Anchorage" "BET" "America/Sao_Paulo" "BST" "Asia/Dhaka"
    "CAT" "Africa/Harare" "CNT" "America/St_Johns" "CST" "America/Chicago" "CTT" "Asia/Shanghai"
@@ -382,7 +382,6 @@
   {"getId" zid-id
    "getRules" (fn [z] (zone-rules (zid-id z) (zid-off z)))
    "normalized" (fn [z] (if (fixed-zone-id? (zid-id z)) (zone-offset (zid-off z)) z))
-   "getDisplayName" (fn [z & _] (zid-id z))
    "equals" (fn [z o] (boolean (and (impl/jt? o) (zid? o) (= (zid-id z) (zid-id o)))))
    "hashCode" (fn [z] (hash (zid-id z))) "toString" zid-id})
 

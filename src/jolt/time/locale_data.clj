@@ -217,6 +217,46 @@
   ["1月" "2月" "3月" "4月" "5月" "6月" "7月" "8月" "9月" "10月" "11月" "12月"],
   :days ["星期一" "星期二" "星期三" "星期四" "星期五" "星期六" "星期日"],
   :days-short ["周一" "周二" "周三" "周四" "周五" "周六" "周日"]},
+ "zh-TW"
+ {:patterns
+  {[:date :short] "y/M/d",
+   [:date :medium] "y年M月d日",
+   [:date :long] "y年M月d日",
+   [:date :full] "y年M月d日 EEEE",
+   [:time :short] "Bh:mm",
+   [:time :medium] "Bh:mm:ss",
+   [:time :long] "Bh:mm:ss [z]",
+   [:time :full] "Bh:mm:ss [zzzz]",
+   [:date-time :short] "y/M/d Bh:mm",
+   [:date-time :medium] "y年M月d日 Bh:mm:ss",
+   [:date-time :long] "y年M月d日 Bh:mm:ss [z]",
+   [:date-time :full] "y年M月d日 EEEE Bh:mm:ss [zzzz]"},
+  :months
+  ["1月" "2月" "3月" "4月" "5月" "6月" "7月" "8月" "9月" "10月" "11月" "12月"],
+  :months-short
+  ["1月" "2月" "3月" "4月" "5月" "6月" "7月" "8月" "9月" "10月" "11月" "12月"],
+  :days ["星期一" "星期二" "星期三" "星期四" "星期五" "星期六" "星期日"],
+  :days-short ["週一" "週二" "週三" "週四" "週五" "週六" "週日"]},
+ "zh-HK"
+ {:patterns
+  {[:date :short] "d/M/y",
+   [:date :medium] "y年M月d日",
+   [:date :long] "y年M月d日",
+   [:date :full] "y年M月d日EEEE",
+   [:time :short] "Bh:mm",
+   [:time :medium] "Bh:mm:ss",
+   [:time :long] "Bh:mm:ss [z]",
+   [:time :full] "Bh:mm:ss [zzzz]",
+   [:date-time :short] "d/M/y Bh:mm",
+   [:date-time :medium] "y年M月d日 Bh:mm:ss",
+   [:date-time :long] "y年M月d日 Bh:mm:ss [z]",
+   [:date-time :full] "y年M月d日EEEE Bh:mm:ss [zzzz]"},
+  :months
+  ["1月" "2月" "3月" "4月" "5月" "6月" "7月" "8月" "9月" "10月" "11月" "12月"],
+  :months-short
+  ["1月" "2月" "3月" "4月" "5月" "6月" "7月" "8月" "9月" "10月" "11月" "12月"],
+  :days ["星期一" "星期二" "星期三" "星期四" "星期五" "星期六" "星期日"],
+  :days-short ["週一" "週二" "週三" "週四" "週五" "週六" "週日"]},
  "it"
  {:patterns
   {[:date-time :full] "EEEE d MMMM y HH:mm:ss zzzz",
@@ -602,6 +642,12 @@
           (= \_ (nth s i)) true
           :else (recur (inc i)))))
 
+;; Traditional Chinese is kept as Taiwan and Hong Kong write it; the ids that
+;; name the script, and Macao's, read one of the two (CLDR's parent locales)
+(def aliases
+  {"zh-Hant" "zh-TW" "zh-Hant-TW" "zh-TW"
+   "zh-MO" "zh-HK" "zh-Hant-HK" "zh-HK" "zh-Hant-MO" "zh-HK"})
+
 (defn resolve-id
   "Narrow a locale id to the most specific id the tables carry: \"zh-CN\" ->
   \"zh\" -> \"\". An id containing an underscore is a malformed language subtag
@@ -610,11 +656,12 @@
   (let [id (or id "")]
     (cond
       (contains? locales id) id
+      (contains? aliases id) (get aliases id)
       (has-underscore? id) ""
       :else (loop [s id]
               (if-let [i (last-hyphen s)]
                 (let [p (subs s 0 i)]
-                  (if (contains? locales p) p (recur p)))
+                  (cond (contains? locales p) p (contains? aliases p) (get aliases p) :else (recur p)))
                 "")))))
 
 (defn pattern
@@ -839,6 +886,32 @@
    "ERA" "纪元",
    "HOUR_OF_DAY" "小时",
    "MINUTE_OF_HOUR" "分钟",
+   "MONTH_OF_YEAR" "月",
+   "SECOND_OF_MINUTE" "秒",
+   "YEAR" "年"}},
+ "zh-TW"
+ {:text
+  {:months-narrow ["1" "2" "3" "4" "5" "6" "7" "8" "9" "10" "11" "12"],
+   :days-narrow ["一" "二" "三" "四" "五" "六" "日"]},
+  :field-names
+  {"AMPM_OF_DAY" "上午/下午",
+   "DAY_OF_WEEK" "週天",
+   "ERA" "年代",
+   "HOUR_OF_DAY" "小時",
+   "MINUTE_OF_HOUR" "分鐘",
+   "MONTH_OF_YEAR" "月",
+   "SECOND_OF_MINUTE" "秒",
+   "YEAR" "年"}},
+ "zh-HK"
+ {:text
+  {:months-narrow ["1" "2" "3" "4" "5" "6" "7" "8" "9" "10" "11" "12"],
+   :days-narrow ["一" "二" "三" "四" "五" "六" "日"]},
+  :field-names
+  {"AMPM_OF_DAY" "上午/下午",
+   "DAY_OF_WEEK" "星期幾",
+   "ERA" "年代",
+   "HOUR_OF_DAY" "小時",
+   "MINUTE_OF_HOUR" "分鐘",
    "MONTH_OF_YEAR" "月",
    "SECOND_OF_MINUTE" "秒",
    "YEAR" "年"}}})

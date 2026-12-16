@@ -320,9 +320,9 @@
 (defn symbols-for
   "Number symbols for a locale id, narrowed the same way the pattern tables are."
   [id]
-  (get number-symbols (ld/resolve-id id) (get number-symbols "")))
+  (or (get number-symbols id) (get number-symbols (ld/resolve-id id)) (get number-symbols "")))
 
 (defn currency-for
   "Currency data for a locale id, narrowed the same way."
   [id]
-  (get currency (ld/resolve-id id) (get currency "")))
+  (or (get currency id) (get currency (ld/resolve-id id)) (get currency "")))

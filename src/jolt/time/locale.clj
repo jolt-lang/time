@@ -161,22 +161,26 @@
         false
         (throw e)))))
 
+;; core narrows a locale id by dropping its last subtag, so an id that reads
+;; another's table is registered under its own name too
+(defn- with-aliases [m]
+  (into m (for [[id target] ld/aliases :when (contains? m target)] [id (get m target)])))
 (defn- register-locale-points! []
   (let [reg host/register-extension!]
     ;; the narrow and standalone forms ride on :date-names: a jolt whose point
     ;; does not declare those fields refuses the entry, so it falls back to the
     ;; four it always had
     (when-not (register-point! reg :date-names
-                (for [[id spec] ld/locales]
+                (for [[id spec] (with-aliases ld/locales)]
                   [id (merge {:months (:months spec) :months-short (:months-short spec)
                               :days (:days spec) :days-short (:days-short spec)}
-                             (get-in ld/display-names [id :text]))]))
+                             (get-in ld/display-names [(ld/resolve-id id) :text]))]))
       (register-point! reg :date-names
-        (for [[id spec] ld/locales]
+        (for [[id spec] (with-aliases ld/locales)]
           [id {:months (:months spec) :months-short (:months-short spec)
                :days (:days spec) :days-short (:days-short spec)}])))
     (register-point! reg :field-names
-      (for [[id spec] ld/display-names] [id {:names (:field-names spec)}]))
+      (for [[id spec] (with-aliases ld/display-names)] [id {:names (:field-names spec)}]))
     (register-point! reg :number-symbols nd/number-symbols)
     (register-point! reg :currency-data nd/currency)
     true))

@@ -15,6 +15,7 @@
             [jolt.time.format-data :as fd]
             [jolt.time.locale-data :as ld]
             [jolt.time.parsed :as p]
+            [jolt.time.zone-names :as zn]
             [jolt.time.zones :as z]))
 
 (defn- illegal! [& msg] (throw (host/throwable "java.lang.IllegalArgumentException" (apply str msg))))
@@ -235,7 +236,7 @@
       :offset (str "Offset(" (nth offset-patterns (:type el)) "," (quote-text (:none el)) ")")
       :localized-offset (str "LocalizedOffset(" style ")")
       :zone-id (:shown el)
-      :zone-text (str "ZoneText(" style ")")
+      :zone-text (str "ZoneText(" (or (:style el) style) ")")
       :day-period (str "DayPeriod(" (:style el) ")")
       :instant "Instant()"
       :localized (let [[kind st] (:style el) st (str/upper-case (name st))]
@@ -625,35 +626,41 @@
                                   (- local (z/zone-offset-at-local id 0 local)))
                    :else nil)]
     (cond (nil? secs) :generic (z/daylight? id secs) :daylight :else :standard)))
-(defn- print-zone-text [{:keys [full? generic?]}]
-  (fn [w sb opt]
-    (if-let [zone (:zone w)]
-      (let [id (zone-id-string zone)]
-        (.append sb (or (when-not (offset-zone? zone)
-                          (fd/zone-name id full? (if generic? :generic (zone-kind w id))))
-                        id))
-        true)
-      (do (no-zone w opt) false))))
+(defn- print-zone-text [{:keys [full? generic? style]} locale]
+  (let [names (zn/locale-of locale)]
+    (fn [w sb opt]
+      (if-let [zone (:zone w)]
+        (let [id (zone-id-string zone)]
+          (.append sb (or (when-not (or (= style "NARROW") (offset-zone? zone))
+                            (zn/zone-name names id full? (if generic? :generic (zone-kind w id))))
+                          id))
+          true)
+        (do (no-zone w opt) false)))))
 
 (defn- zone-chars-end [s i] ; past the characters a region id is made of
   (loop [j i]
     (if (and (< j (count s)) (let [c (nth s j)] (or (letter? c) (digit-at s j) (#{\/ \_ \- \+ \~ \.} c))))
       (recur (inc j)) j)))
 (def ^:private lower-ids (delay (into {} (map (fn [id] [(str/lower-case id) id])) (z/known-zone-ids))))
-(def ^:private lower-names (delay (into {} (map (fn [[n id]] [(str/lower-case n) id])) @fd/name->zone)))
-(def ^:private longest-name (delay (apply max (map count (keys @fd/name->zone)))))
+;; the full or short names a locale reads as a zone: {:names m :lower m :longest n}
+(def ^:private names-read
+  (memoize (fn [locale full?]
+             (let [names (zn/name->zone locale full?)]
+               {:names names :lower (into {} (map (fn [[n id]] [(str/lower-case n) id])) names)
+                :longest (apply max (map count (keys names)))}))))
 (defn- longest-in
   "[value end] of the longest prefix of S from I, up to END, that FIND knows."
   [find s i end]
   (loop [e end] (when (> e i) (if-let [v (find (subs s i e))] [v e] (recur (dec e))))))
-(defn- region-at [st s i names?]
+(defn- region-at [st s i names]
   (let [exact? (:case st)
         ids (if exact? (let [known (z/known-zone-ids)] #(when (contains? known %) %))
                 #(get @lower-ids (str/lower-case %)))
-        named #(if exact? (get @fd/name->zone %) (get @lower-names (str/lower-case %)))
+        named #(if exact? (get (:names names) %) (get (:lower names) (str/lower-case %)))
         a (longest-in ids s i (zone-chars-end s i))
-        b (when names? (longest-in named s i (min (count s) (+ i @longest-name))))]
-    (if (and b (or (nil? a) (> (nth b 1) (nth a 1)))) b a)))
+        b (when names (longest-in named s i (min (count s) (+ i (:longest names)))))]
+    ;; a name that is an id too, as CET is, reads as the name
+    (if (and b (or (nil? a) (>= (nth b 1) (nth a 1)))) b a)))
 
 (defn- put-zone [st zone end] (assoc st :pos end :zone zone))
 (defn- prefixed-zone [prefix secs]
@@ -669,23 +676,26 @@
     (cond found (put-zone st (prefixed-zone prefix (if (= c \-) (- (nth found 0)) (nth found 0))) (nth found 1))
           (= "" prefix) (- -1 pos)
           :else (alone))))
-(defn- parse-zone [names?]
-  (fn [st s pos]
-    (let [len (count s) c (when (< pos len) (nth s pos))
-          has? (fn [t] (same-text? st s pos t))]
-      (cond
-        (nil? c) (- -1 pos)
-        (or (= c \+) (= c \-)) (parse-prefixed st s pos pos "")
-        (has? "GMT0") (put-zone st (z/zone-id-of-strict "GMT0") (+ pos 4))
-        (has? "UTC") (parse-prefixed st s pos (+ pos 3) "UTC")
-        (has? "GMT") (parse-prefixed st s pos (+ pos 3) "GMT")
-        (has? "UT") (parse-prefixed st s pos (+ pos 2) "UT")
-        :else
-        (if-let [[id end] (region-at st s pos names?)]
-          (if (string? id)
-            (put-zone st (z/zone-id-of-strict id) end)
-            (assoc (put-zone st (z/zone-id-of-strict (nth id 0)) end) :zone-name (nth id 1)))
-          (if (has? "Z") (put-zone st (z/zone-offset 0) (inc pos)) (- -1 pos)))))))
+(defn- parse-zone
+  "The parser of a zone id, or, with NAMES the locale and style to read, a name too."
+  [names]
+  (let [table (delay (when names (names-read (:locale names) (:full? names))))]
+    (fn [st s pos]
+      (let [len (count s) c (when (< pos len) (nth s pos))
+            has? (fn [t] (same-text? st s pos t))]
+        (cond
+          (nil? c) (- -1 pos)
+          (or (= c \+) (= c \-)) (parse-prefixed st s pos pos "")
+          (has? "GMT0") (put-zone st (z/zone-id-of-strict "GMT0") (+ pos 4))
+          (has? "UTC") (parse-prefixed st s pos (+ pos 3) "UTC")
+          (has? "GMT") (parse-prefixed st s pos (+ pos 3) "GMT")
+          (has? "UT") (parse-prefixed st s pos (+ pos 2) "UT")
+          :else
+          (if-let [[id end] (region-at st s pos @table)]
+            (if (string? id)
+              (put-zone st (z/zone-id-of-strict id) end)
+              (assoc (put-zone st (z/zone-id-of-strict (nth id 0)) end) :zone-name (nth id 1)))
+            (if (has? "Z") (put-zone st (z/zone-offset 0) (inc pos)) (- -1 pos))))))))
 
 ;; --- ISO instants -------------------------------------------------------------
 (defn- print-instant [{:keys [digits]}]
@@ -807,8 +817,8 @@
                            (put-parsed st f (:value el) pos pos)))}
       :offset {:print (print-offset el) :parse (parse-offset el)}
       :localized-offset {:print (print-localized-offset el locale) :parse (parse-localized-offset el locale)}
-      :zone-id {:print (print-zone-id el) :parse (parse-zone false)}
-      :zone-text {:print (print-zone-text el) :parse (parse-zone true)}
+      :zone-id {:print (print-zone-id el) :parse (parse-zone nil)}
+      :zone-text {:print (print-zone-text el locale) :parse (parse-zone {:locale (zn/locale-of locale) :full? (:full? el)})}
       :day-period {:print (print-period el locale) :parse (parse-period el locale)}
       :instant {:print (print-instant el) :parse (parse-instant el env)}
       :localized (let [[kind style] (:style el)]
