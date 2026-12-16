@@ -21,6 +21,7 @@
                             "java.time.format.DateTimeFormatterBuilder"
                             "java.time.format.FormatStyle"
                             "java.time.format.ResolverStyle"
+                            "java.time.format.SignStyle"
                             "java.time.format.TextStyle"
                             "java.time.ZoneOffset"
                             "java.time.ZoneId"

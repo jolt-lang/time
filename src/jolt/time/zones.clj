@@ -54,7 +54,7 @@
       (invalid-zone-offset! "Zone offset not in valid range: -18:00 to +18:00"))
     (zone-offset (+ (* h 3600) (* m 60) s))))
 
-(defn- checked-zone-offset-seconds [seconds]
+(defn checked-zone-offset-seconds [seconds]
   (let [secs (u/->long seconds)]
     (when-not (<= (* -18 3600) secs (* 18 3600))
       (invalid-zone-offset! "Zone offset not in valid range: -18:00 to +18:00"))
@@ -218,6 +218,7 @@
   (and (pos? (count id)) (let [c (nth id 0)] (or (= c \+) (= c \-)))))
 (defn- slash? [id] (boolean (str/index-of id \/)))
 (def ^:private available-zone-ids (delay (set zone-ids/ids)))
+(defn known-zone-ids [] @available-zone-ids)
 ;; a tz region libc can answer for: CET, NZ and Japan have no slash
 (defn- region? [id] (or (slash? id) (contains? @available-zone-ids id)))
 ;; the canonical zone a backward link (CET, NZ, US/Pacific) names, for libc
@@ -292,39 +293,23 @@
               (vreset! last-zone-period np)))
           off)))))
 (defn zone-info-at-local
-  "Resolve a local time (seconds since the epoch as if UTC) to its offset(s).
-  Samples the zone's offsets within ±24h of lsecs — enough to bracket any
-  transition a local time can sit in, since offsets are bounded by ±18h — then
-  validates each candidate with t = lsecs - offset. Returns
-  {:kind :normal :offset o}, {:kind :overlap :offsets [o1 o2] :old old}
-  (the earlier/pre-transition offset is the larger one), or
-  {:kind :gap :old old :new new :gap (- new old)}."
+  "The offsets of a local time, given in seconds since the epoch as if UTC:
+  {:kind :normal :offset o}, {:kind :overlap :old o1 :new o2} when the clocks went
+  back over it, or {:kind :gap :old o1 :new o2} when they skipped it.
+
+  No zone changes twice within two days, and no offset is past 18 hours, so the
+  offsets a day either side are the only ones the local time can have."
   [id std lsecs]
-  (let [sample #(zone-offset-at-instant id std (+ lsecs %))
-        cands (distinct (map sample [-86400 -43200 0 43200 86400]))
-        valid (filter (fn [o] (= o (zone-offset-at-instant id std (- lsecs o)))) cands)]
-    (cond
-      (= 1 (count valid)) {:kind :normal :offset (first valid)}
-      (> (count valid) 1)
-      (let [old (apply max valid)]
-        {:kind :overlap :offsets (vec (sort > valid)) :old old})
-      :else
-      (let [cs (sort < cands)
-            pair (some (fn [old]
-                         (some (fn [new]
-                                 (when (and (< old new)
-                                            (= new (zone-offset-at-instant id std (- lsecs old)))
-                                            (= old (zone-offset-at-instant id std (- lsecs new))))
-                                   [old new]))
-                               cs))
-                       cs)]
-        (if pair
-          (let [[old new] pair]
-            {:kind :gap :old old :new new :gap (- new old)})
-          ;; Should not happen for real tz data; keep the historical two-pass
-          ;; answer rather than failing a lookup.
-          {:kind :normal :offset (zone-offset-at-instant
-                                   id std (- lsecs (zone-offset-at-instant id std lsecs)))})))))
+  (let [old (zone-offset-at-instant id std (- lsecs 86400))
+        new (zone-offset-at-instant id std (+ lsecs 86400))]
+    (if (= old new)
+      {:kind :normal :offset old}
+      (let [old? (= old (zone-offset-at-instant id std (- lsecs old)))
+            new? (= new (zone-offset-at-instant id std (- lsecs new)))]
+        (cond (and old? new?) {:kind :overlap :old old :new new}
+              old? {:kind :normal :offset old}
+              new? {:kind :normal :offset new}
+              :else {:kind :gap :old old :new new})))))
 
 (defn zone-offset-at-local [id std lsecs]
   ;; ZoneRules.getOffset(LocalDateTime): the offset before the transition in an
@@ -334,6 +319,15 @@
       :overlap (:old info)
       :gap (:old info)
       (:offset info))))
+
+(defn standard-offset
+  "The zone's standard offset in the year of SECS: the smaller of its January and
+  July ones, since a zone's daylight time is ahead of its standard time."
+  [id secs]
+  (let [year (secs->year secs)
+        at (fn [m] (zone-offset-at-instant id 0 (* 86400 (days-from-civil year m 1))))]
+    (min (at 1) (at 7))))
+(defn daylight? [id secs] (> (zone-offset-at-instant id 0 secs) (standard-offset id secs)))
 
 ;; --- ZoneId ------------------------------------------------------------------
 (defn zone-id [id off] (impl/value :jolt.time/zone-id {:id id :off off}))
@@ -588,10 +582,27 @@
 (defn- zr-id [r] (impl/field r :id))
 (defn- zr-std [r] (impl/field r :std))
 
-(defn- zr->string [r] (str "ZoneRules[currentStandardOffset=" (zo-id (zr-std r)) "]"))
+(defn- zr->string [r]
+  (str "ZoneRules[currentStandardOffset="
+       (zo-id (if (fixed-zone-id? (zr-id r))
+                (zr-std r)
+                (standard-offset (zr-id r) (quot (System/currentTimeMillis) 1000)))) "]"))
 (impl/register-type! :jolt.time/zone-rules
   {:eq (fn [a b] (= (zr-id a) (zr-id b))) :hash (fn [r] (hash (zr-id r))) :str zr->string :cmp nil
    :classes #{"java.time.zone.ZoneRules" "ZoneRules"}})
+
+(defn- valid-offsets [r ldt]
+  (let [info (zone-info-at-local (zr-id r) (zr-std r)
+                                 (+ (* (l/ldt-epoch-day ldt) 86400) (u/floor-div (l/ldt-nod ldt) nps)))]
+    (case (:kind info)
+      :gap []
+      :overlap [(:old info) (:new info)]
+      [(:offset info)])))
+
+(defn- offset-at [r i] (zone-offset-at-instant (zr-id r) (zr-std r) (u/floor-div (inst/inst-nanos i) nps)))
+(defn- standard-at [r i]
+  (if (fixed-zone-id? (zr-id r)) (zr-std r) (standard-offset (zr-id r) (u/floor-div (inst/inst-nanos i) nps))))
+(defn- daylight-at [r i] (not= (offset-at r i) (standard-at r i)))
 
 (__register-class-methods! :jolt.time/zone-rules
   {"getOffset" (fn [r & args]
@@ -604,5 +615,11 @@
                        (zone-offset (zone-offset-at-local (zr-id r) (zr-std r)
                                      (+ (* (l/ldt-epoch-day a) 86400) (u/floor-div (l/ldt-nod a) nps))))
                        :else (zone-offset (zr-std r))))))
+   ;; the offsets a local time can have: none in a gap, two in an overlap
+   "getValidOffsets" (fn [r ldt] (mapv zone-offset (valid-offsets r ldt)))
+   "isValidOffset" (fn [r ldt off] (boolean (some #(= % (zo-secs off)) (valid-offsets r ldt))))
+   "isDaylightSavings" (fn [r i] (daylight-at r i))
+   "getStandardOffset" (fn [r i] (zone-offset (standard-at r i)))
+   "getDaylightSavings" (fn [r i] (java.time.Duration/ofSeconds (- (offset-at r i) (standard-at r i))))
    "isFixedOffset" (fn [r] (fixed-zone-id? (zr-id r)))
    "toString" zr->string})
