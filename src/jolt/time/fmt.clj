@@ -55,6 +55,7 @@
       :jolt.time/local-date (from-ldt (l/ld-epoch-day v) 0 nil nil)
       :jolt.time/local-time (let [nod (l/lt-nano-of-day v)] [1970 1 1 (l/lt-hour nod) (l/lt-minute nod) (l/lt-second nod) (l/lt-nano nod) 4 nil nil])
       :jolt.time/local-date-time (from-ldt (l/ldt-epoch-day v) (l/ldt-nod v) nil nil)
+      :jolt.time/year-month (from-ldt (days-from-civil (y/ym-year v) (y/ym-month v) 1) 0 nil nil)
       :jolt.time/instant (let [n (inst/inst-nanos v) secs (u/floor-div n u/nanos-per-sec) ed (u/floor-div secs 86400) nod (+ (* (u/floor-mod secs 86400) u/nanos-per-sec) (u/floor-mod n u/nanos-per-sec))]
                            (from-ldt ed nod 0 nil))
       :jolt.time/zoned-date-time (from-ldt (impl/field v :ed) (impl/field v :nod) (impl/field v :off) (z/zid-id (impl/field v :zid)))
@@ -62,13 +63,58 @@
       :jolt.time/offset-time (let [nod (impl/field v :nod)] [1970 1 1 (l/lt-hour nod) (l/lt-minute nod) (l/lt-second nod) (l/lt-nano nod) 4 (impl/field v :off) nil])
       nil))))
 
-;; The field groups a value really has, which render-parts reads for a [...]
-;; section: in parts, a LocalDate's hour and a LocalTime's year are fillers.
-(defn- field-groups [v]
-  (case (impl/type-of v)
-    :jolt.time/local-date #{:date}
-    (:jolt.time/local-time :jolt.time/offset-time) #{:time}
-    #{:date :time}))
+;; The fields a value really has. parts fills the missing ones (a LocalDate's
+;; hour, a LocalTime's year) with placeholders, so formatting checks this set
+;; before reading a field: a pattern letter the value lacks is
+;; UnsupportedTemporalTypeException, as on the JDK, and a [...] section whose
+;; fields are absent is skipped.
+(defn- available-fields [v p]
+  (let [tk (impl/type-of v)
+        date #{:year :month :day :dow}
+        time #{:hour :minute :second :nano}
+        base (case tk
+               :jolt.time/local-date date
+               :jolt.time/local-time time
+               :jolt.time/local-date-time (into date time)
+               :jolt.time/instant #{}
+               :jolt.time/zoned-date-time (into date time)
+               :jolt.time/offset-date-time (into date time)
+               :jolt.time/offset-time time
+               :jolt.time/year-month #{:year :month}
+               ;; the #inst/Date layer carries an instant printed in UTC
+               (if (and (not tk) (instance? java.util.Date v))
+                 (into date time)
+                 #{}))]
+    (cond-> base
+      (nth p 8) (conj :offset)
+      (nth p 9) (conj :zone))))
+
+(defn- field-key-for [c]
+  (cond
+    (contains? #{\y \Y \u \G} c) :year
+    (contains? #{\M \L \Q \q} c) :month
+    (contains? #{\d \D \E \e \c \w \W \F} c) :day
+    (contains? #{\H \h \K \k \a \A \B} c) :hour
+    (= c \m) :minute
+    (= c \s) :second
+    (contains? #{\S \n \N} c) :nano
+    (contains? #{\X \x \Z \O} c) :offset
+    (contains? #{\V \v \z} c) :zone
+    :else nil))
+
+(defn- unsupported-field! [c]
+  (let [name ({:year (if (= c \y) "YearOfEra" (if (= c \u) "Year" "WeekBasedYear"))
+               :month "MonthOfYear"
+               :day (if (= c \d) "DayOfMonth" (if (= c \D) "DayOfYear" "DayOfWeek"))
+               :hour (if (= c \H) "HourOfDay" (if (= c \k) "ClockHourOfDay" "HourOfDay"))
+               :minute "MinuteOfHour"
+               :second "SecondOfMinute"
+               :nano "NanoOfSecond"
+               :offset "OffsetSeconds"
+               :zone "ZoneId"}
+              (field-key-for c))]
+    (throw (jolt.host/throwable "java.time.temporal.UnsupportedTemporalTypeException"
+                                (str "Unsupported field: " name)))))
 
 ;; The instant a value names, in epoch nanos, or nil when it names none.
 (defn- instant-nanos [v]
@@ -153,9 +199,19 @@
 ;; Two digits for a field in 0..99. The shared util's pad2 builds its padding
 ;; with apply/repeat, which was most of a format's cost.
 (defn- pad2 [n] (if (and (>= n 0) (< n 10)) (str "0" n) (str n)))
+(declare pat-letter? rs-of)
 
-(defn- render-parts [pattern p locale iso-frac]
-  (let [[y mo d hh mi se nano dow off zid groups] p n (count pattern) off0 (or off 0)
+(defn- render-year [year k proleptic?]
+  (if (= k 2)
+    (pad2 (mod year 100))
+    (let [ay (abs year)]
+      (cond
+        (neg? year) (str "-" (u/pad-left (str ay) k))
+        (and proleptic? (= k 4) (> year 9999)) (str "+" year)
+        :else (u/pad-left (str year) k)))))
+
+(defn- render-parts [pattern p locale iso-frac available]
+  (let [[y mo d hh mi se nano dow off zid] p n (count pattern) off0 (or off 0)
         sb (StringBuilder.)
         emit (fn [i k x] (.append sb x) (+ i k))]
     (letfn [(run-len [i c] (loop [j i] (if (and (< j n) (= (nth pattern j) c)) (recur (inc j)) (- j i))))
@@ -166,11 +222,8 @@
             ;; a [...] section prints when the value has every field the section
             ;; names itself; a nested section's fields only decide that section
             (has-field? [c]
-              (cond (contains? #{\y \Y \u \M \L \d \D \E \e \c \w \W \F \Q \q \G} c) (contains? groups :date)
-                    (contains? #{\H \h \K \k \m \s \S \n \N \a \A \B} c) (contains? groups :time)
-                    (contains? #{\X \x \Z \O} c) (some? off)
-                    (contains? #{\V \v \z} c) (some? zid)
-                    :else true))
+              (let [k (field-key-for c)]
+                (if k (contains? available k) true)))
             (section-prints? [i]
               (loop [j (inc i)]
                 (cond (>= j n) true
@@ -188,9 +241,16 @@
                 (= c \') (let [[j o] (scan-quote pattern i n "")] (.append sb o) j)
                 (= c \[) (if (section-prints? i) (inc i) (section-end pattern i n))
                 (= c \]) (inc i)
-                ;; java.time year semantics: y is the full year, yy the reduced
-                ;; two-digit form, yyy+ padded (CLDR localized patterns use bare y)
-                (or (= c \y) (= c \Y)) (emit i k (cond (= k 1) (str y) (= k 2) (pad2 (mod y 100)) :else (u/pad4 y)))
+                ;; a pattern letter the value does not carry is an error outside a
+                ;; skipped [...] section, as on the JDK
+                (and (pat-letter? c)
+                     (let [fk (field-key-for c)] (and fk (not (contains? available fk)))))
+                (unsupported-field! c)
+                ;; java.time year semantics: y is the year of era (1 for 0000,
+                ;; 2 for -0001), u the proleptic year; yy reduced two-digit,
+                ;; yyy+ padded (CLDR localized patterns use bare y)
+                (or (= c \y) (= c \Y)) (emit i k (render-year (if (pos? y) y (inc (- y))) k false))
+                (= c \u) (emit i k (render-year y k true))
                 (= c \M) (emit i k (cond (= k 1) (str mo) (= k 2) (pad2 mo) (= k 3) (month-name locale mo false) :else (month-name locale mo true)))
                 (= c \d) (emit i k (if (= k 1) (str d) (pad2 d)))
                 (= c \E) (emit i k (day-name locale dow (>= k 4)))
@@ -211,7 +271,9 @@
 (defn format-pattern
   ([pattern v locale] (format-pattern pattern v locale nil))
   ([pattern v locale iso-frac]
-   (if-let [p (parts v)] (render-parts pattern (conj p (field-groups v)) locale iso-frac) (str v))))
+   (if-let [p (parts v)]
+     (render-parts pattern p locale iso-frac (available-fields v p))
+     (str v))))
 
 ;; --- DateTimeFormatter -------------------------------------------------------
 ;; A formatter is {:pattern :locale} plus, where they apply: :style (a localized
@@ -219,7 +281,7 @@
 ;; withZone override), and for the ISO constants whose printed shape a pattern
 ;; string cannot spell, :print (the pattern printed, :pattern being what parses
 ;; and what toString shows) and :tail (an optional section after it).
-(def ^:private fmt-keys [:pattern :style :iso :locale :zone :print :tail])
+(def ^:private fmt-keys [:pattern :style :iso :locale :zone :print :tail :resolver-style])
 (defn- fmt-value [m] (impl/value :jolt.time/dt-formatter (into {} (remove (comp nil? val)) m)))
 (defn- fmt-fields [f] (into {} (map (fn [k] [k (impl/field f k)])) fmt-keys))
 (defn formatter [pattern locale] (fmt-value {:pattern pattern :locale (or locale "en")}))
@@ -255,8 +317,9 @@
         p (parts v)]
     (if-not p
       (str v)
-      (let [p (if (and zone (nil? (nth p 9))) (assoc p 9 (first (z/resolve-zone zone))) p)]
-        (str (render-parts (or (impl/field f :print) (fmt-pattern f)) (conj p (field-groups v)) (fmt-locale f) iso)
+      (let [p (if (and zone (nil? (nth p 9))) (assoc p 9 (first (z/resolve-zone zone))) p)
+            available (available-fields v p)]
+        (str (render-parts (or (impl/field f :print) (fmt-pattern f)) p (fmt-locale f) iso available)
              (render-tail (impl/field f :tail) (nth p 8) (nth p 9)))))))
 
 (defn do-format [f v]
@@ -273,13 +336,15 @@
         (string? l) l :else "en"))
 
 ;; .parse below calls the pattern parsers defined further down in this file.
-(declare parse-with-pattern parse-fields-strict parse-zoned-strict strict-parseable?
+(declare pat-letter? parse-with-pattern parse-fields-strict parse-zoned-strict strict-parseable? fmt-resolver-style
          parsed-value accessor-of zoned-in)
 
 (__register-class-methods! :jolt.time/dt-formatter
   {"format" (fn [self v] (format-with self v))
    "withLocale" (fn [self l] (fmt-value (assoc (fmt-fields self) :locale (locale-id l))))
    "withZone" (fn [self z] (fmt-value (assoc (fmt-fields self) :zone z)))
+   "withResolverStyle" (fn [self rs] (fmt-value (assoc (fmt-fields self) :resolver-style rs)))
+   "getResolverStyle" (fn [self] (or (impl/field self :resolver-style) (rs-of "SMART")))
    "getZone" (fn [self] (impl/field self :zone))
    "getLocale" (fn [self] (impl/field self :locale))
    "parse" (fn
@@ -297,15 +362,16 @@
                           (let [x (parse-zoned-strict str-s)]
                             (if zone (zoned-in x zone) x))
                           (strict-parseable? (fmt-pattern self))
-                          (accessor-of (parse-fields-strict (fmt-pattern self) str-s) zone true)
+                          (accessor-of (parse-fields-strict (fmt-pattern self) str-s (fmt-locale self)) zone true (fmt-resolver-style self))
                           :else
-                          (accessor-of (parse-with-pattern (fmt-pattern self) str-s) zone true))]
+                          (accessor-of (parse-with-pattern (fmt-pattern self) str-s (fmt-locale self)) zone true (fmt-resolver-style self)))]
                 (.queryFrom query acc))))
    "toString" fmt-pattern})
 
 ;; register .format on every temporal
 (doseq [tk [:jolt.time/local-date :jolt.time/local-time :jolt.time/local-date-time
-            :jolt.time/instant :jolt.time/zoned-date-time :jolt.time/offset-date-time :jolt.time/offset-time]]
+            :jolt.time/instant :jolt.time/zoned-date-time :jolt.time/offset-date-time :jolt.time/offset-time
+            :jolt.time/year-month]]
   (__register-class-methods! tk {"format" (fn [self f] (do-format f self))}))
 
 ;; java.util.Locale, java.time.format.FormatStyle
@@ -517,6 +583,23 @@
    :classes #{"java.time.format.FormatStyle" "FormatStyle"
               "java.lang.Comparable" "Comparable" "java.lang.Enum" "Enum"}})
 (host/register-enum! "java.time.format.FormatStyle" (mapv vector style-names format-styles))
+
+;; ResolverStyle: how parsed fields are resolved (STRICT rejects 2026-02-30,
+;; SMART clamps the day to the month length, LENIENT rolls over). Same enum
+;; model as FormatStyle.
+(def ^:private rs-names ["STRICT" "SMART" "LENIENT"])
+(def ^:private rs-ordinal (zipmap rs-names (range)))
+(def ^:private rs-values (mapv (fn [s] (impl/value :jolt.time/resolver-style {:style s})) rs-names))
+(defn- rs-of [n] (nth rs-values (rs-ordinal n)))
+(defn- rs-name [r] (impl/field r :style))
+(impl/register-type! :jolt.time/resolver-style
+  {:eq (fn [a b] (= (rs-name a) (rs-name b))) :hash (fn [s] (hash (rs-name s)))
+   :str rs-name :enum? true :class "java.time.format.ResolverStyle"
+   :cmp (fn [a b] (- (rs-ordinal (rs-name a)) (rs-ordinal (rs-name b))))
+   :classes #{"java.time.format.ResolverStyle" "ResolverStyle"
+              "java.lang.Comparable" "Comparable" "java.lang.Enum" "Enum"}})
+(host/register-enum! "java.time.format.ResolverStyle" (mapv vector rs-names rs-values))
+
 (defn- style-of [fs] (impl/field fs :style))
 ;; ofLocalized* defers pattern resolution: the pattern depends on the locale,
 ;; which .withLocale supplies after construction, so the value carries
@@ -589,7 +672,7 @@
                                     (throw (ex-info (str "appendFraction: unsupported field " field)
                                                     {:field fname})))]
                         (b-append! b (str (when point ".") (apply str (repeat width "S"))))))
-   "parseCaseInsensitive" (fn [b] b) "parseLenient" (fn [b] b)
+   "parseCaseSensitive" (fn [b] b) "parseCaseInsensitive" (fn [b] b) "parseLenient" (fn [b] b)
    "optionalStart" (fn [b] b) "optionalEnd" (fn [b] b)
    "toFormatter" (fn [b & _] (formatter @(impl/field b :pattern) "en"))})
 
@@ -616,63 +699,122 @@
           :else (= c ch))))))
 
 ;; --- pattern-based parse -----------------------------------------------------
-;; Walk the pattern and input together: pattern letters consume digits into fields;
-;; literals (quoted or plain) must match. Returns {:year :month :day :hour :min
-;; :sec :nano :off}. Good enough for tick's parse-* with a custom formatter.
-(defn parse-with-pattern [pattern s]
-  (let [n (count pattern) sl (count s)]
-    (letfn [(letter? [ch] (let [x (int ch)] (or (and (>= x 65) (<= x 90)) (and (>= x 97) (<= x 122)))))
-            (digit? [ch] (let [x (int ch)] (and (>= x 48) (<= x 57))))
-            (run-len [i c] (loop [j i] (if (and (< j n) (= (nth pattern j) c)) (recur (inc j)) (- j i))))
-            (digits [si k] (loop [j si acc 0 got 0]
-                             (if (and (< j sl) (>= (int (nth s j)) 48) (<= (int (nth s j)) 57) (< got k))
-                               (recur (inc j) (+ (* acc 10) (- (int (nth s j)) 48)) (inc got))
-                               [acc j])))
-            ;; does the rest of the pattern spell the fraction out with 'S'
-            ;; (outside quoted literals)? Then the seconds arm must not consume it.
-            (s-ahead? [i] (loop [j i]
-                            (cond (>= j n) false
-                                  (= (nth pattern j) \') (let [[j2 _] (scan-quote pattern j n "")] (recur j2))
-                                  (= (nth pattern j) \S) true
-                                  :else (recur (inc j)))))]
-      (loop [i 0 si 0 f {:year 0 :month 1 :day 1 :hour 0 :min 0 :sec 0 :nano 0 :off 0}]
-        (if (>= i n) f
-          (let [c (nth pattern i) k (run-len i c)]
-            (cond
-              (= c \') (let [[j o] (scan-quote pattern i n "")]  ; the literal to match
-                         (recur j (+ si (count o)) f))
-              (= c \[) (recur (if (section-present? pattern i n s si) (inc i) (section-end pattern i n)) si f)
-              (= c \]) (recur (inc i) si f)
-              (= c \y) (let [[v si'] (digits si (max k 4))] (recur (+ i k) si' (assoc f :year (if (<= k 2) (+ 2000 v) v))))
-              (= c \M) (let [[v si'] (digits si 2)] (recur (+ i k) si' (assoc f :month v)))
-              (= c \d) (let [[v si'] (digits si 2)] (recur (+ i k) si' (assoc f :day v)))
-              (= c \H) (let [[v si'] (digits si 2)] (recur (+ i k) si' (assoc f :hour v)))
-              (= c \m) (let [[v si'] (digits si 2)] (recur (+ i k) si' (assoc f :min v)))
-              (= c \s) (let [[v si'] (digits si 2)
-                             ;; ISO patterns (…ss XXX) don't spell out the fraction; consume an
-                             ;; optional ".fffffffff" so 10:59:13.417Z keeps its millis — but only
-                             ;; when the pattern doesn't carry its own 'S' run for it.
-                             [nano si2] (if (and (< si' sl) (= \. (nth s si'))
-                                             (not (s-ahead? (+ i k))))
-                                          (let [[fv fend] (digits (inc si') 9)]
-                                            [(* fv (u/pow10 (max 0 (- 9 (dec (- fend si')))))) fend])
-                                          [(:nano f) si'])]
-                         (recur (+ i k) si2 (assoc f :sec v :nano nano)))
-              (= c \S) (let [[v si'] (digits si k)] (recur (+ i k) si' (assoc f :nano (* v (u/pow10 (max 0 (- 9 k)))))))
-              ;; VV over a region id ("Europe/Paris") reads the id as the zone
-              (and (= c \V) (< si sl) (letter? (nth s si))
-                   (not (and (#{\Z \z} (nth s si))
-                             (or (= (inc si) sl) (not (letter? (nth s (inc si))))))))
-                (let [end (loop [j si] (if (and (< j sl) (let [ch (nth s j)] (or (letter? ch) (digit? ch) (#{\/ \_ \+ \- \~ \.} ch)))) (recur (inc j)) j))]
-                  (recur (+ i k) end (assoc f :zone (subs s si end))))
-              (or (= c \V) (= c \X) (= c \Z) (= c \z))
-                (if (and (< si sl) (#{\Z \z} (nth s si)))
-                  (recur (+ i k) (inc si) (assoc f :off 0 :has-off true))
-                  (let [end (loop [j si] (if (and (< j sl) (or (#{\+ \- \:} (nth s j)) (and (>= (int (nth s j)) 48) (<= (int (nth s j)) 57)))) (recur (inc j)) j))]
-                    (recur (+ i k) end (if (> end si)
-                                         (assoc f :off (z/parse-zone-offset (subs s si end)) :has-off true)
-                                         f))))
-              :else (recur (inc i) (inc si) f))))))))
+;; Walk the pattern and input together: pattern letters consume digits (or a
+;; month name) into fields; quoted literals must match. Returns a field map with
+;; :present, the set of fields the text actually supplied, and :year-kind (:u
+;; for the proleptic year letter, :y for year-of-era) for the resolver. The
+;; lenient 2-arg entry point is kept for tick's parse-* helpers; targets validate
+;; :present and resolve by the formatter's ResolverStyle when they build a value.
+(defn- month-table [locale full?]
+  (or (ld/months locale full?)
+      (if full? en-months (mapv #(subs % 0 3) en-months))))
+
+(defn- parse-month-name [locale s si]
+  (let [sl (count s)]
+    (some (fn [[i nm]]
+            (let [n (count nm)
+                  end (+ si n)]
+              (when (and (<= end sl)
+                         (= (str/lower-case nm) (str/lower-case (subs s si end))))
+                [(inc i) end])))
+          (concat (map-indexed vector (month-table locale true))
+                  (map-indexed vector (month-table locale false))))))
+
+(defn- parse-fail! [s si]
+  (throw (jolt.host/throwable "java.time.format.DateTimeParseException"
+                              (str "Text '" s "' could not be parsed at index " si))))
+
+(defn- read-year-field [s si k proleptic strict]
+  (let [sl (count s)
+        sign (when (< si sl) (#{\+ \-} (nth s si)))
+        start (if sign (inc si) si)
+        expected (cond
+                   (= k 2) 2
+                   (and (= k 4) sign) nil     ; sign lets a year exceed four digits
+                   :else k)
+        maxn (if (and (= k 4) sign) 9 expected)
+        [v end] (loop [j start n 0 acc 0]
+                  (if (and (< j sl) (< n maxn)
+                           (let [x (int (nth s j))] (and (>= x 48) (<= x 57))))
+                    (recur (inc j) (inc n) (+ (* acc 10) (- (int (nth s j)) 48)))
+                    [acc j]))
+        got (- end start)]
+    (when (or (zero? got)
+              (and strict expected (not= got expected))
+              (and strict (nil? expected) (< got 4))
+              (and (not strict) (= k 2) (< got 2)))
+      (parse-fail! s si))
+    (let [v (if (= sign \-) (- v) v)]
+      [(if (= k 2) (+ 2000 v) v) end])))
+
+(defn parse-with-pattern
+  ([pattern s] (parse-with-pattern pattern s "en"))
+  ([pattern s locale]
+   (let [n (count pattern) sl (count s)]
+     (letfn [(letter? [ch] (let [x (int ch)] (or (and (>= x 65) (<= x 90)) (and (>= x 97) (<= x 122)))))
+             (digit? [ch] (let [x (int ch)] (and (>= x 48) (<= x 57))))
+             (run-len [i c] (loop [j i] (if (and (< j n) (= (nth pattern j) c)) (recur (inc j)) (- j i))))
+             (digits [si k] (loop [j si acc 0 got 0]
+                              (if (and (< j sl) (digit? (nth s j)) (< got k))
+                                (recur (inc j) (+ (* acc 10) (- (int (nth s j)) 48)) (inc got))
+                                [acc j])))
+             ;; does the rest of the pattern spell the fraction out with 'S'
+             ;; (outside quoted literals)? Then the seconds arm must not consume it.
+             (s-ahead? [i] (loop [j i]
+                             (cond (>= j n) false
+                                   (= (nth pattern j) \') (let [[j2 _] (scan-quote pattern j n "")] (recur j2))
+                                   (= (nth pattern j) \S) true
+                                   :else (recur (inc j)))))
+             (present [f k] (assoc f :present (conj (:present f) k)))]
+       (loop [i 0 si 0 f {:year 0 :month 1 :day 1 :hour 0 :min 0 :sec 0 :nano 0 :off 0
+                          :has-off false :present #{}}]
+         (if (>= i n)
+           (assoc f :text s :locale locale)
+           (let [c (nth pattern i) k (run-len i c)]
+             (cond
+               (= c \') (let [[j o] (scan-quote pattern i n "")]  ; the literal to match
+                          (recur j (+ si (count o)) f))
+               (= c \[) (recur (if (section-present? pattern i n s si) (inc i) (section-end pattern i n)) si f)
+               (= c \]) (recur (inc i) si f)
+               (= c \y) (let [[v si'] (read-year-field s si k false false)]
+                          (recur (+ i k) si' (-> f (present :year) (assoc :year v :year-kind :y))))
+               (= c \u) (let [[v si'] (read-year-field s si k true false)]
+                          (recur (+ i k) si' (-> f (present :year) (assoc :year v :year-kind :u))))
+               (= c \M) (if (<= k 2)
+                          (let [[v si'] (digits si 2)]
+                            (recur (+ i k) si' (-> f (present :month) (assoc :month v))))
+                          (if-let [[v si'] (parse-month-name locale s si)]
+                            (recur (+ i k) si' (-> f (present :month) (assoc :month v)))
+                            (parse-fail! s si)))
+               (= c \d) (let [[v si'] (digits si 2)] (recur (+ i k) si' (-> f (present :day) (assoc :day v))))
+               (= c \H) (let [[v si'] (digits si 2)] (recur (+ i k) si' (-> f (present :hour) (assoc :hour v))))
+               (= c \m) (let [[v si'] (digits si 2)] (recur (+ i k) si' (-> f (present :minute) (assoc :min v))))
+               (= c \s) (let [[v si'] (digits si 2)
+                              ;; ISO patterns (…ss XXX) don't spell out the fraction; consume an
+                              ;; optional ".fffffffff" so 10:59:13.417Z keeps its millis — but only
+                              ;; when the pattern doesn't carry its own 'S' run for it.
+                              [nano si2] (if (and (< si' sl) (= \. (nth s si'))
+                                              (not (s-ahead? (+ i k))))
+                                           (let [[fv fend] (digits (inc si') 9)]
+                                             [(* fv (u/pow10 (max 0 (- 9 (dec (- fend si')))))) fend])
+                                           [(:nano f) si'])]
+                          (recur (+ i k) si2 (-> f (present :second) (present :nano) (assoc :sec v :nano nano))))
+               (= c \S) (let [[v si'] (digits si k)]
+                          (recur (+ i k) si' (-> f (present :nano) (assoc :nano (* v (u/pow10 (max 0 (- 9 k))))))))
+               ;; VV over a region id ("Europe/Paris") reads the id as the zone
+               (and (= c \V) (< si sl) (letter? (nth s si))
+                    (not (and (#{\Z \z} (nth s si))
+                              (or (= (inc si) sl) (not (letter? (nth s (inc si))))))))
+               (let [end (loop [j si] (if (and (< j sl) (let [ch (nth s j)] (or (letter? ch) (digit? ch) (#{\/ \_ \+ \- \~ \.} ch)))) (recur (inc j)) j))]
+                 (recur (+ i k) end (assoc f :zone (subs s si end))))
+               (or (= c \V) (= c \X) (= c \Z) (= c \z))
+               (if (and (< si sl) (#{\Z \z} (nth s si)))
+                 (recur (+ i k) (inc si) (assoc f :off 0 :has-off true))
+                 (let [end (loop [j si] (if (and (< j sl) (or (#{\+ \- \:} (nth s j)) (and (>= (int (nth s j)) 48) (<= (int (nth s j)) 57)))) (recur (inc j)) j))]
+                   (recur (+ i k) end (if (> end si)
+                                        (assoc f :off (z/parse-zone-offset (subs s si end)) :has-off true)
+                                        f))))
+               :else (recur (inc i) (inc si) f)))))))))
 
 ;; --- strict pattern parse (the TemporalQuery arity of .parse) ----------------
 ;; parse-with-pattern above is deliberately lenient — tick's custom formatters
@@ -680,8 +822,8 @@
 ;; relies on a malformed string THROWING so the input passes through unchanged.
 ;; Literals must match, numeric runs must fill their width, an offset letter
 ;; requires an offset, and the input must be fully consumed. A pattern carrying
-;; letters this walker doesn't model (text months, day names, am/pm, zone
-;; names) falls back to the lenient walk.
+;; letters this walker doesn't model (day names, am/pm, zone names) falls back
+;; to the lenient walk.
 (defn- pat-letter? [c]
   (let [x (int c)] (or (and (>= x 65) (<= x 90)) (and (>= x 97) (<= x 122)))))
 (defn- strict-parseable? [pattern]
@@ -695,8 +837,7 @@
             (pat-letter? c)
             (let [k (loop [j i] (if (and (< j n) (= (nth pattern j) c)) (recur (inc j)) (- j i)))]
               (cond
-                (and (= c \M) (> k 2)) false          ; MMM+ is a text month
-                (contains? #{\y \M \d \H \m \s \S \X \x \Z \z} c) (recur (+ i k))
+                (contains? #{\y \u \M \d \H \m \s \S \X \x \Z \z} c) (recur (+ i k))
                 :else false))
             :else (recur (inc i))))))))
 
@@ -704,7 +845,7 @@
   (throw (jolt.host/throwable "java.time.format.DateTimeParseException"
                               (str "Text '" s "' could not be parsed"))))
 
-(defn- parse-fields-strict [pattern s]
+(defn- parse-fields-strict [pattern s locale]
   (let [n (count pattern) sl (count s)]
     (letfn [(run-len [i c] (loop [j i] (if (and (< j n) (= (nth pattern j) c)) (recur (inc j)) (- j i))))
             (digit? [ch] (let [x (int ch)] (and (>= x 48) (<= x 57))))
@@ -721,10 +862,12 @@
                 [(* (reduce (fn [a j] (+ (* a 10) (- (int (nth s j)) 48))) 0 (range si end))
                     (u/pow10 (- 9 (- end si))))
                  end]))
-            (at-offset-or-end? [si] (or (>= si sl) (contains? #{\Z \z \+ \-} (nth s si))))]
-      (loop [i 0 si 0 f {:year 0 :month 1 :day 1 :hour 0 :min 0 :sec 0 :nano 0 :off 0 :has-off false}]
+            (at-offset-or-end? [si] (or (>= si sl) (contains? #{\Z \z \+ \-} (nth s si))))
+            (present [f k] (assoc f :present (conj (:present f) k)))]
+      (loop [i 0 si 0 f {:year 0 :month 1 :day 1 :hour 0 :min 0 :sec 0 :nano 0 :off 0
+                         :has-off false :present #{}}]
         (if (>= i n)
-          (if (= si sl) f (strict-error! s))     ; unconsumed input
+          (if (= si sl) (assoc f :text s :locale locale) (strict-error! s))     ; unconsumed input
           (let [c (nth pattern i) k (run-len i c)]
             (cond
               (= c \') (let [[j o] (scan-quote pattern i n "")]
@@ -733,19 +876,25 @@
                            (strict-error! s)))
               (= c \[) (recur (if (section-present? pattern i n s si) (inc i) (section-end pattern i n)) si f)
               (= c \]) (recur (inc i) si f)
-              (= c \y) (let [[v si'] (digits-exact si (if (<= k 2) k 4))]
-                          (recur (+ i k) si' (assoc f :year (if (<= k 2) (+ 2000 v) v))))
-              (= c \M) (let [[v si'] (digits-exact si k)] (recur (+ i k) si' (assoc f :month v)))
-              (= c \d) (let [[v si'] (digits-exact si k)] (recur (+ i k) si' (assoc f :day v)))
-              (= c \H) (let [[v si'] (digits-exact si k)] (recur (+ i k) si' (assoc f :hour v)))
-              (= c \m) (let [[v si'] (digits-exact si k)] (recur (+ i k) si' (assoc f :min v)))
+              (= c \y) (let [[v si'] (read-year-field s si k false true)]
+                          (recur (+ i k) si' (-> f (present :year) (assoc :year v :year-kind :y))))
+              (= c \u) (let [[v si'] (read-year-field s si k true true)]
+                          (recur (+ i k) si' (-> f (present :year) (assoc :year v :year-kind :u))))
+              (= c \M) (if (<= k 2)
+                          (let [[v si'] (digits-exact si k)] (recur (+ i k) si' (-> f (present :month) (assoc :month v))))
+                          (if-let [[v si'] (parse-month-name locale s si)]
+                            (recur (+ i k) si' (-> f (present :month) (assoc :month v)))
+                            (strict-error! s)))
+              (= c \d) (let [[v si'] (digits-exact si k)] (recur (+ i k) si' (-> f (present :day) (assoc :day v))))
+              (= c \H) (let [[v si'] (digits-exact si k)] (recur (+ i k) si' (-> f (present :hour) (assoc :hour v))))
+              (= c \m) (let [[v si'] (digits-exact si k)] (recur (+ i k) si' (-> f (present :minute) (assoc :min v))))
               (= c \s) (let [[v si'] (digits-exact si k)
                               [nano si2] (if (and (< si' sl) (= \. (nth s si')))
                                            (frac-nanos (inc si'))
                                            [(:nano f) si'])]
-                          (recur (+ i k) si2 (assoc f :sec v :nano nano)))
+                          (recur (+ i k) si2 (-> f (present :second) (present :nano) (assoc :sec v :nano nano))))
               (= c \S) (let [[v si'] (digits-exact si k)]
-                          (recur (+ i k) si' (assoc f :nano (* v (u/pow10 (max 0 (- 9 k)))))))
+                          (recur (+ i k) si' (-> f (present :nano) (assoc :nano (* v (u/pow10 (max 0 (- 9 k))))))))
               (contains? #{\X \x \Z \z} c)
               (cond
                 (and (< si sl) (contains? #{\Z \z} (nth s si)))
@@ -778,62 +927,196 @@
 ;; reading placed in that zone; with neither, the local reading. `lenient?`
 ;; keeps the TemporalQuery arity's answer for that last case, an OffsetDateTime
 ;; at zero, which its callers' X/from read as UTC.
+(declare resolve-date-fields resolve-time-fields)
 (defn- parsed-ldt [f]
   (l/local-dt (days-from-civil (:year f) (:month f) (:day f))
               (u/hmsn->nano (:hour f) (:min f) (:sec f) (:nano f))))
+(defn- accessor-ldt [f style]
+  ;; .parse / accessor construction resolves the supplied fields by the
+  ;; formatter's ResolverStyle, with absent time/date fields taking their
+  ;; historical defaults (the DateTimeFormatterBuilder path relies on that).
+  (let [fp (assoc f :present (into (:present f) [:year :month :day :hour :minute :second :nano]))
+        style (or style :smart)
+        ed (resolve-date-fields fp (:text f) style "LocalDateTime")
+        nod (resolve-time-fields fp (:text f) style "LocalDateTime")]
+    (l/local-dt ed nod)))
+(defn- ldt-utc-nanos [ldt off]
+  (- (+ (* (l/ldt-epoch-day ldt) u/nanos-per-day) (l/ldt-nod ldt)) (* (or off 0) u/nanos-per-sec)))
 (defn- parsed-utc-nanos [f]
-  (let [ldt (parsed-ldt f)]
-    (- (+ (* (l/ldt-epoch-day ldt) u/nanos-per-day) (l/ldt-nod ldt)) (* (or (:off f) 0) u/nanos-per-sec))))
+  (ldt-utc-nanos (parsed-ldt f) (:off f)))
 (defn- zoned-in [x zone] (zd/zoned-of-instant (instant-nanos x) zone))
-(defn- accessor-of [f zone lenient?]
-  (let [zone (or (:zone f) zone)]
+(defn- accessor-of [f zone lenient? style]
+  (let [zone (or (:zone f) zone)
+        ldt (accessor-ldt f style)]
     (cond
       (:has-off f) (if zone
-                     (zd/zoned-of-instant (parsed-utc-nanos f) zone)
-                     (let [ldt (parsed-ldt f)] (zd/odt (l/ldt-epoch-day ldt) (l/ldt-nod ldt) (:off f))))
-      zone (zd/zoned-of-ldt (parsed-ldt f) zone)
-      lenient? (let [ldt (parsed-ldt f)] (zd/odt (l/ldt-epoch-day ldt) (l/ldt-nod ldt) (or (:off f) 0)))
-      :else (parsed-ldt f))))
+                     (zd/zoned-of-instant (ldt-utc-nanos ldt (:off f)) zone)
+                     (zd/odt (l/ldt-epoch-day ldt) (l/ldt-nod ldt) (:off f)))
+      zone (zd/zoned-of-ldt ldt zone)
+      lenient? (zd/odt (l/ldt-epoch-day ldt) (l/ldt-nod ldt) (or (:off f) 0))
+      :else ldt)))
 (defn- parsed-value [fmt s]
   (let [zone (impl/field fmt :zone)]
     (if (and (= :zoned (impl/field fmt :iso)) (str/includes? s "["))
       (let [x (zd/parse-zoned s)] (if zone (zoned-in x zone) x))
-      (accessor-of (parse-with-pattern (fmt-pattern fmt) s) zone false))))
+      (accessor-of (parse-with-pattern (fmt-pattern fmt) s (fmt-locale fmt)) zone false (fmt-resolver-style fmt)))))
 
 (defn- fmt-of [f] (if (and (impl/jt? f) (fmt? f)) (fmt-pattern f) (str f)))
-(defn- pfields [fmt s] (parse-with-pattern (fmt-of fmt) (str s)))
+(defn- fmt-locale-of [f] (if (and (impl/jt? f) (fmt? f)) (fmt-locale f) "en"))
+(defn- fmt-resolver-style [f]
+  (if (and (impl/jt? f) (fmt? f))
+    (if-let [rs (impl/field f :resolver-style)]
+      (keyword (str/lower-case (rs-name rs)))
+      :smart)
+    :smart))
+(defn- pfields [fmt s]
+  (parse-with-pattern (fmt-of fmt) (str s) (fmt-locale-of fmt)))
+
+(defn- parse-resolve-fail! [text msg]
+  (throw (jolt.host/throwable "java.time.format.DateTimeParseException"
+                              (str "Text '" text "' could not be parsed: " msg))))
+(defn- present? [f k] (contains? (:present f) k))
+(defn- require-fields! [f text type-name ks]
+  (when-not (every? #(present? f %) ks)
+    (parse-resolve-fail! text (str "Unable to obtain " type-name " from TemporalAccessor"))))
+(defn- strict-era-check! [f text style type-name]
+  (when (and (= style :strict) (= (:year-kind f) :y) (not (present? f :era)))
+    (parse-resolve-fail! text (str "Unable to obtain " type-name
+                                   " from TemporalAccessor: {YearOfEra=" (:year f) "}"))))
+
+(defn- resolve-date-fields [f text style type-name]
+  (require-fields! f text type-name [:year :month :day])
+  (strict-era-check! f text style type-name)
+  (let [y (:year f) m (:month f) d (:day f)]
+    (case style
+      :strict (do (try (u/check-date y m d)
+                       (catch java.time.DateTimeException e (parse-resolve-fail! text (ex-message e))))
+                  (days-from-civil y m d))
+      :smart (do (try (u/check-field "Year" -999999999 999999999 y)
+                      (u/check-field "MonthOfYear" 1 12 m)
+                      (catch java.time.DateTimeException e (parse-resolve-fail! text (ex-message e))))
+                 (when-not (<= 1 d 31)
+                   (parse-resolve-fail! text (str "Invalid value for DayOfMonth (valid values 1 - 28/31): " d)))
+                 (days-from-civil y m (min d (u/len-of-month y m))))
+      :lenient (let [tm (+ (* y 12) (dec m))
+                     y2 (u/floor-div tm 12) m2 (inc (u/floor-mod tm 12))
+                     ed (+ (days-from-civil y2 m2 1) (dec d))]
+                 (try (u/check-field "Year" -999999999 999999999 y2)
+                      (catch java.time.DateTimeException e (parse-resolve-fail! text (ex-message e))))
+                 ed))))
+
+(defn- resolve-time-fields [f text style type-name]
+  (require-fields! f text type-name [:hour])
+  (let [h (:hour f) mi (:min f) se (:sec f) na (:nano f)]
+    (case style
+      :strict (do (try (u/check-time h mi se na)
+                       (catch java.time.DateTimeException e (parse-resolve-fail! text (ex-message e))))
+                  (u/hmsn->nano h mi se na))
+      :smart (let [h (if (and (= h 24) (zero? mi) (zero? se) (zero? na)) 0 h)]
+               (try (u/check-time h mi se na)
+                    (catch java.time.DateTimeException e (parse-resolve-fail! text (ex-message e))))
+               (u/hmsn->nano h mi se na))
+      :lenient (u/hmsn->nano (mod h 24) (mod mi 60) (mod se 60) (mod na 1000000000)))))
+
+(defn- resolve-ldt-fields [f text style type-name]
+  (let [ed (resolve-date-fields f text style type-name)
+        nod (resolve-time-fields f text style type-name)]
+    (l/local-dt ed nod)))
+
+(defn- resolve-year-month-fields [f text style type-name]
+  (require-fields! f text type-name [:year :month])
+  (strict-era-check! f text style type-name)
+  (let [y (:year f) m (:month f)]
+    (case style
+      :strict (do (try (u/check-field "Year" -999999999 999999999 y)
+                       (u/check-field "MonthOfYear" 1 12 m)
+                       (catch java.time.DateTimeException e (parse-resolve-fail! text (ex-message e))))
+                  [y m])
+      :smart (do (try (u/check-field "Year" -999999999 999999999 y)
+                      (u/check-field "MonthOfYear" 1 12 m)
+                      (catch java.time.DateTimeException e (parse-resolve-fail! text (ex-message e))))
+                 [y m])
+      :lenient (let [tm (+ (* y 12) (dec m))
+                     y2 (u/floor-div tm 12) m2 (inc (u/floor-mod tm 12))]
+                 (try (u/check-field "Year" -999999999 999999999 y2)
+                      (catch java.time.DateTimeException e (parse-resolve-fail! text (ex-message e))))
+                 [y2 m2]))))
 
 ;; formatter-aware parse, overriding the ISO-only statics for the 2-arg case.
-(defn- ldt-of [f] (l/local-dt (days-from-civil (:year f) (:month f) (:day f))
-                              (u/hmsn->nano (:hour f) (:min f) (:sec f) (:nano f))))
-(statics! ["LocalDate" "java.time.LocalDate"] {"parse" (fn [s & fmt] (if (seq fmt) (let [f (pfields (first fmt) s)] (l/local-date (days-from-civil (:year f) (:month f) (:day f)))) (l/local-date (l/parse-iso-date (str s)))))})
-(statics! ["LocalTime" "java.time.LocalTime"] {"parse" (fn [s & fmt] (if (seq fmt) (let [f (pfields (first fmt) s)] (l/local-time (u/hmsn->nano (:hour f) (:min f) (:sec f) (:nano f)))) (l/local-time (u/parse-hms->nano (str s)))))})
-(statics! ["LocalDateTime" "java.time.LocalDateTime"] {"parse" (fn [s & fmt] (if (seq fmt) (ldt-of (pfields (first fmt) s)) (let [d (str s) ti (.indexOf d "T")] (l/local-dt (l/parse-iso-date (subs d 0 ti)) (u/parse-hms->nano (subs d (inc ti)))))))})
-(statics! ["YearMonth" "java.time.YearMonth"] {"parse" (fn [s & fmt] (if (seq fmt) (let [f (pfields (first fmt) s)] (y/year-month (:year f) (:month f))) (y/year-month (u/digits-at (str s) 0 4) (u/digits-at (str s) 5 2))))})
+(statics! ["LocalDate" "java.time.LocalDate"]
+  {"parse" (fn [s & fmt]
+             (if (seq fmt)
+               (let [fmt (first fmt) text (str s) f (pfields fmt s)]
+                 (l/local-date (resolve-date-fields f text (fmt-resolver-style fmt) "LocalDate")))
+               (l/local-date (l/parse-iso-date (str s)))))})
+(statics! ["LocalTime" "java.time.LocalTime"]
+  {"parse" (fn [s & fmt]
+             (if (seq fmt)
+               (let [fmt (first fmt) text (str s) f (pfields fmt s)]
+                 (l/local-time (resolve-time-fields f text (fmt-resolver-style fmt) "LocalTime")))
+               (l/local-time (u/parse-hms->nano (str s)))))})
+(statics! ["LocalDateTime" "java.time.LocalDateTime"]
+  {"parse" (fn [s & fmt]
+             (if (seq fmt)
+               (let [fmt (first fmt) text (str s) f (pfields fmt s)]
+                 (resolve-ldt-fields f text (fmt-resolver-style fmt) "LocalDateTime"))
+               (let [d (str s) ti (.indexOf d "T")]
+                 (l/local-dt (l/parse-iso-date (subs d 0 ti)) (u/parse-hms->nano (subs d (inc ti)))))))})
+(statics! ["YearMonth" "java.time.YearMonth"]
+  {"parse" (fn [s & fmt]
+             (if (seq fmt)
+               (let [fmt (first fmt) text (str s) f (pfields fmt s)
+                     [yv mv] (resolve-year-month-fields f text (fmt-resolver-style fmt) "YearMonth")]
+                 (y/year-month yv mv))
+               (y/year-month (u/digits-at (str s) 0 4) (u/digits-at (str s) 5 2))))})
 ;; With a formatter: a parsed offset fixes the instant, read in the zone the
 ;; text names, else the formatter's override zone, else at the offset; with no
 ;; offset the local reading is placed in that zone (at zero when none is known).
 (statics! ["ZonedDateTime" "java.time.ZonedDateTime"]
   {"parse" (fn [s & fmt]
              (if (seq fmt)
-               (let [fmt (first fmt)
+               (let [fmt (first fmt) text (str s) style (fmt-resolver-style fmt)
                      zone (when (and (impl/jt? fmt) (fmt? fmt)) (impl/field fmt :zone))
                      f (pfields fmt s)
-                     zone (or (:zone f) zone)]
-                 (cond
-                   (:has-off f) (zd/zoned-of-instant (parsed-utc-nanos f) (or zone (z/zo-id (:off f))))
-                   zone (zd/zoned-of-ldt (parsed-ldt f) zone)
-                   :else (zd/zoned-of-instant (parsed-utc-nanos f) (z/zo-id 0))))
+                     tz (or (:zone f) zone)]
+                 (require-fields! f text "ZonedDateTime" [:year :month :day :hour])
+                 (when-not (or (:has-off f) tz)
+                   (parse-resolve-fail! text "Unable to obtain ZonedDateTime from TemporalAccessor"))
+                 (let [ed (resolve-date-fields f text style "ZonedDateTime")
+                       nod (resolve-time-fields f text style "ZonedDateTime")
+                       ldt (l/local-dt ed nod)]
+                   (cond
+                     (:has-off f) (zd/zoned-of-instant
+                                    (- (+ (* ed u/nanos-per-day) nod) (* (:off f) u/nanos-per-sec))
+                                    (or tz (z/zo-id (:off f))))
+                     tz (zd/zoned-of-ldt ldt tz))))
                (zd/parse-zoned (str s))))})
-(statics! ["OffsetTime" "java.time.OffsetTime"] {"parse" (fn [s & fmt] (if (seq fmt) (let [f (pfields (first fmt) s)] (zd/ot (u/hmsn->nano (:hour f) (:min f) (:sec f) (:nano f)) (:off f))) (zd/parse-offset-time-iso (str s))))})
+(statics! ["OffsetTime" "java.time.OffsetTime"]
+  {"parse" (fn [s & fmt]
+             (if (seq fmt)
+               (let [fmt (first fmt) text (str s) style (fmt-resolver-style fmt)
+                     zone (when (and (impl/jt? fmt) (fmt? fmt)) (impl/field fmt :zone))
+                     f (pfields fmt s)]
+                 (when-not (or (:has-off f) zone)
+                   (parse-resolve-fail! text "Unable to obtain OffsetTime from TemporalAccessor"))
+                 (let [nod (resolve-time-fields f text style "OffsetTime")
+                       off (if (:has-off f) (:off f)
+                               (let [[_ o] (z/resolve-zone zone)] o))]
+                   (zd/ot nod off)))
+               (zd/parse-offset-time-iso (str s))))})
 (statics! ["OffsetDateTime" "java.time.OffsetDateTime"]
   {"parse" (fn ([s] (zd/parse-offset-dt-iso s))
                ([s fmt]
-                (let [f (pfields fmt s)
+                (let [text (str s) style (fmt-resolver-style fmt)
                       zone (when (and (impl/jt? fmt) (fmt? fmt)) (impl/field fmt :zone))
-                      off (if (or (:has-off f) (not zone))
-                            (or (:off f) 0)
-                            (impl/field (zd/zoned-of-ldt (parsed-ldt f) zone) :off))]
-                  (zd/odt (days-from-civil (:year f) (:month f) (:day f))
-                          (u/hmsn->nano (:hour f) (:min f) (:sec f) (:nano f))
-                          off))))})
+                      f (pfields fmt s)]
+                  (require-fields! f text "OffsetDateTime" [:year :month :day :hour])
+                  (when-not (or (:has-off f) zone)
+                    (parse-resolve-fail! text "Unable to obtain OffsetDateTime from TemporalAccessor"))
+                  (let [ed (resolve-date-fields f text style "OffsetDateTime")
+                        nod (resolve-time-fields f text style "OffsetDateTime")
+                        ldt (l/local-dt ed nod)
+                        off (if (:has-off f)
+                              (:off f)
+                              (impl/field (zd/zoned-of-ldt ldt zone) :off))]
+                    (zd/odt ed nod off)))))})

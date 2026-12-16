@@ -291,8 +291,49 @@
                        :else [id secs secs off])]
               (vreset! last-zone-period np)))
           off)))))
+(defn zone-info-at-local
+  "Resolve a local time (seconds since the epoch as if UTC) to its offset(s).
+  Samples the zone's offsets within ±24h of lsecs — enough to bracket any
+  transition a local time can sit in, since offsets are bounded by ±18h — then
+  validates each candidate with t = lsecs - offset. Returns
+  {:kind :normal :offset o}, {:kind :overlap :offsets [o1 o2] :old old}
+  (the earlier/pre-transition offset is the larger one), or
+  {:kind :gap :old old :new new :gap (- new old)}."
+  [id std lsecs]
+  (let [sample #(zone-offset-at-instant id std (+ lsecs %))
+        cands (distinct (map sample [-86400 -43200 0 43200 86400]))
+        valid (filter (fn [o] (= o (zone-offset-at-instant id std (- lsecs o)))) cands)]
+    (cond
+      (= 1 (count valid)) {:kind :normal :offset (first valid)}
+      (> (count valid) 1)
+      (let [old (apply max valid)]
+        {:kind :overlap :offsets (vec (sort > valid)) :old old})
+      :else
+      (let [cs (sort < cands)
+            pair (some (fn [old]
+                         (some (fn [new]
+                                 (when (and (< old new)
+                                            (= new (zone-offset-at-instant id std (- lsecs old)))
+                                            (= old (zone-offset-at-instant id std (- lsecs new))))
+                                   [old new]))
+                               cs))
+                       cs)]
+        (if pair
+          (let [[old new] pair]
+            {:kind :gap :old old :new new :gap (- new old)})
+          ;; Should not happen for real tz data; keep the historical two-pass
+          ;; answer rather than failing a lookup.
+          {:kind :normal :offset (zone-offset-at-instant
+                                   id std (- lsecs (zone-offset-at-instant id std lsecs)))})))))
+
 (defn zone-offset-at-local [id std lsecs]
-  (zone-offset-at-instant id std (- lsecs (zone-offset-at-instant id std lsecs))))
+  ;; ZoneRules.getOffset(LocalDateTime): the offset before the transition in an
+  ;; overlap or gap, and the ordinary offset otherwise.
+  (let [info (zone-info-at-local id std lsecs)]
+    (case (:kind info)
+      :overlap (:old info)
+      :gap (:old info)
+      (:offset info))))
 
 ;; --- ZoneId ------------------------------------------------------------------
 (defn zone-id [id off] (impl/value :jolt.time/zone-id {:id id :off off}))
@@ -547,8 +588,9 @@
 (defn- zr-id [r] (impl/field r :id))
 (defn- zr-std [r] (impl/field r :std))
 
+(defn- zr->string [r] (str "ZoneRules[currentStandardOffset=" (zo-id (zr-std r)) "]"))
 (impl/register-type! :jolt.time/zone-rules
-  {:eq (fn [a b] (= (zr-id a) (zr-id b))) :hash (fn [r] (hash (zr-id r))) :str (fn [r] (str "ZoneRules[" (zr-id r) "]")) :cmp nil
+  {:eq (fn [a b] (= (zr-id a) (zr-id b))) :hash (fn [r] (hash (zr-id r))) :str zr->string :cmp nil
    :classes #{"java.time.zone.ZoneRules" "ZoneRules"}})
 
 (__register-class-methods! :jolt.time/zone-rules
@@ -563,4 +605,4 @@
                                      (+ (* (l/ldt-epoch-day a) 86400) (u/floor-div (l/ldt-nod a) nps))))
                        :else (zone-offset (zr-std r))))))
    "isFixedOffset" (fn [r] (fixed-zone-id? (zr-id r)))
-   "toString" (fn [r] (str "ZoneRules[" (zr-id r) "]"))})
+   "toString" zr->string})

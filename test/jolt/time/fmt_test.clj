@@ -3,8 +3,8 @@
   (:require [clojure.test :refer [deftest is]]
             [jolt.time.fmt]
             [jolt.time.impl])
-  (:import [java.time LocalDate LocalDateTime]
-           [java.time.format DateTimeFormatter FormatStyle]))
+  (:import [java.time LocalDate LocalDateTime LocalTime Instant YearMonth]
+           [java.time.format DateTimeFormatter FormatStyle ResolverStyle]))
 
 (deftest patterns
   (is (= "2020-03-05" (.format (DateTimeFormatter/ofPattern "yyyy-MM-dd") (LocalDate/of 2020 3 5))))
@@ -465,3 +465,96 @@
     ;; what it prints, it parses back
     (let [f (DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss[.SSSSSS]")]
       (is (= ldt (LocalDateTime/parse (.format f ldt) f))))))
+
+
+;; --- the port-study findings (JVM-certified values) --------------------------
+(deftest pattern-proleptic-year-u
+  (let [f (fn [p v] (.format (DateTimeFormatter/ofPattern p) v))]
+    (is (= "20260307" (f "uuuuMMdd" (LocalDate/of 2026 3 7))))
+    (is (= "2026-03-07" (f "uuuu-MM-dd" (LocalDate/of 2026 3 7))))
+    (is (= "March 7, 2026" (f "MMMM d, uuuu" (LocalDate/of 2026 3 7))))
+    (is (= "16-Dec-2026" (f "dd-MMM-uuuu" (LocalDate/of 2026 12 16))))
+    (is (= "-0001" (f "uuuu" (LocalDate/of -1 3 7))))
+    (is (= "0001" (f "yyyy" (LocalDate/of 0 3 7))))
+    (is (= "+12345" (f "uuuu" (LocalDate/of 12345 3 7))))
+    (is (= "12345" (f "uuuuu" (LocalDate/of 12345 3 7))))
+    (is (= (LocalDate/of 2026 3 7)
+           (LocalDate/parse "20260307" (DateTimeFormatter/ofPattern "uuuuMMdd"))))
+    (is (= (LocalDate/of -1 3 7)
+           (LocalDate/parse "-0001-03-07" (DateTimeFormatter/ofPattern "uuuu-MM-dd"))))
+    (is (= (LocalDate/of 2026 3 7)
+           (LocalDate/parse "26-03-07" (DateTimeFormatter/ofPattern "uu-MM-dd"))))))
+
+(deftest month-name-parsing
+  (let [p (fn [s] (DateTimeFormatter/ofPattern s))
+        en (fn [s] (DateTimeFormatter/ofPattern s java.util.Locale/ENGLISH))]
+    (is (= (LocalDate/of 2026 12 16)
+           (LocalDate/parse "16-Dec-2026" (en "dd-MMM-yyyy"))))
+    (is (= (LocalDate/of 2026 3 7)
+           (LocalDate/parse "March 7, 2026" (p "MMMM d, yyyy"))))
+    (is (= (LocalDate/of 2026 3 7)
+           (LocalDate/parse "07Mar2026" (p "ddMMMyyyy"))))
+    (is (= (LocalDate/of 2026 3 7)
+           (LocalDate/parse "7Mar26" (p "dMMMyy"))))
+    (is (= (YearMonth/of 2026 3)
+           (YearMonth/parse "Mar26" (en "MMMyy"))))
+    ;; month names in another locale, and a bad one throws rather than rolling
+    (is (= (LocalDate/of 2026 3 7)
+           (LocalDate/parse "7 mars 2026" (DateTimeFormatter/ofPattern "d MMMM yyyy" java.util.Locale/FRENCH))))
+    (is (thrown? java.time.format.DateTimeParseException
+                 (LocalDate/parse "7 Nope 2026" (DateTimeFormatter/ofPattern "d MMMM yyyy"))))))
+
+(deftest year-month-format-and-field-checks
+  (let [f (fn [p v] (.format (DateTimeFormatter/ofPattern p) v))]
+    (is (= "03" (f "MM" (YearMonth/of 2026 3))))
+    (is (= "03 26" (f "MM yy" (YearMonth/of 2026 3))))
+    (is (= "Mar26" (.format (DateTimeFormatter/ofPattern "MMMyy" java.util.Locale/ENGLISH)
+                            (YearMonth/of 2026 3))))
+    (is (thrown? java.time.temporal.UnsupportedTemporalTypeException
+                 (f "yyyyMMdd" (YearMonth/of 2026 3))))
+    (is (thrown? java.time.temporal.UnsupportedTemporalTypeException
+                 (f "yyyyMMdd" (LocalTime/of 9 5 3 123456789))))
+    (is (thrown? java.time.temporal.UnsupportedTemporalTypeException
+                 (f "yyyyMMdd" (Instant/parse "2026-03-07T09:05:03.123456789Z"))))
+    ;; optional sections still skip fields the value lacks
+    (is (= "2026-03" (f "yyyy-MM[dd]" (YearMonth/of 2026 3))))
+    (is (= "03" (f "MM[dd]" (YearMonth/of 2026 3))))))
+
+(deftest parse-requires-the-targets-fields
+  (let [p (fn [s] (DateTimeFormatter/ofPattern s))]
+    (is (= (LocalDate/of 2026 3 7) (LocalDate/parse "20260307" (p "uuuuMMdd"))))
+    (is (thrown? java.time.format.DateTimeParseException
+                 (LocalDateTime/parse "20260307" (p "uuuuMMdd"))))
+    (is (thrown? java.time.format.DateTimeParseException
+                 (LocalTime/parse "20260307" (p "uuuuMMdd"))))
+    (is (thrown? java.time.format.DateTimeParseException
+                 (java.time.ZonedDateTime/parse "20260307" (p "uuuuMMdd"))))
+    (is (thrown? java.time.format.DateTimeParseException
+                 (LocalDate/parse "2026-03" (p "uuuu-MM"))))
+    (is (= (LocalDateTime/of 2026 3 7 7 0) (LocalDateTime/parse "2026-03-07T07" (p "uuuu-MM-dd'T'HH"))))))
+
+(deftest resolver-style
+  (let [strict (fn [p] (.withResolverStyle (DateTimeFormatter/ofPattern p) ResolverStyle/STRICT))
+        smart (fn [p] (.withResolverStyle (DateTimeFormatter/ofPattern p) ResolverStyle/SMART))
+        lenient (fn [p] (.withResolverStyle (DateTimeFormatter/ofPattern p) ResolverStyle/LENIENT))]
+    (is (= (LocalDate/of 2026 2 28) (LocalDate/parse "2026-02-28" (strict "uuuu-MM-dd"))))
+    (is (thrown? java.time.format.DateTimeParseException
+                 (LocalDate/parse "2026-02-30" (strict "uuuu-MM-dd"))))
+    ;; strict mode needs the proleptic year u, not year-of-era y
+    (is (thrown? java.time.format.DateTimeParseException
+                 (LocalDate/parse "2026-02-28" (strict "yyyy-MM-dd"))))
+    (is (= (LocalDate/of 2026 2 28) (LocalDate/parse "2026-02-30" (smart "uuuu-MM-dd"))))
+    (is (= (LocalDate/of 2026 3 2) (LocalDate/parse "2026-02-30" (lenient "uuuu-MM-dd"))))
+    (is (= (LocalDate/of 2027 1 1) (LocalDate/parse "2026-13-01" (lenient "uuuu-MM-dd"))))
+    (is (thrown? java.time.format.DateTimeParseException
+                 (LocalDate/parse "2026-13-01" (strict "uuuu-MM-dd"))))
+    ;; the strictness reaches the .parse TemporalAccessor path too
+    (let [q (reify java.time.temporal.TemporalQuery (queryFrom [_ t] (LocalDate/from t)))]
+      (is (thrown? java.time.format.DateTimeParseException
+                   (.parse (strict "uuuu-MM-dd") "2026-02-30" q)))
+      (is (= (LocalDate/of 2026 2 28) (.parse (smart "uuuu-MM-dd") "2026-02-30" q))))
+    (is (= "STRICT" (str ResolverStyle/STRICT)))
+    (is (= ["STRICT" "SMART" "LENIENT"] (mapv str (ResolverStyle/values))))
+    (is (= ResolverStyle/STRICT (.getResolverStyle (strict "uuuu-MM-dd"))))
+    (is (= ResolverStyle/SMART (.getResolverStyle (DateTimeFormatter/ofPattern "uuuu-MM-dd"))))
+    (is (instance? java.time.format.ResolverStyle ResolverStyle/STRICT))))

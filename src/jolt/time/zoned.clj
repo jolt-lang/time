@@ -137,8 +137,16 @@
 (defn zoned-of-ldt [ldt zone]
   (let [[id off0] (z/resolve-zone zone)
         lsecs (+ (* (l/ldt-epoch-day ldt) 86400) (u/floor-div (l/ldt-nod ldt) nps))
-        off (z/zone-offset-at-local id off0 lsecs)]
-    (zdt (l/ldt-epoch-day ldt) (l/ldt-nod ldt) off (z/zone-id id off))))
+        info (z/zone-info-at-local id off0 lsecs)]
+    (case (:kind info)
+      :gap (let [gap (:gap info)
+                 adj (l/ldt-plus-nanos ldt (* gap nps))
+                 off (:new info)]
+             (zdt (l/ldt-epoch-day adj) (l/ldt-nod adj) off (z/zone-id id off)))
+      :overlap (let [off (:old info)]
+                 (zdt (l/ldt-epoch-day ldt) (l/ldt-nod ldt) off (z/zone-id id off)))
+      (let [off (:offset info)]
+        (zdt (l/ldt-epoch-day ldt) (l/ldt-nod ldt) off (z/zone-id id off))))))
 (defn zoned-of-instant [nanos zone]
   (let [[id off0] (z/resolve-zone zone)
         off (z/zone-offset-at-instant id off0 (u/floor-div nanos nps))

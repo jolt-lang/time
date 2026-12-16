@@ -192,3 +192,9 @@
         (is (contains? #{"Asia/Tokyo" machine} (.getID (TimeZone/getDefault))))))
     ;; and with the real lookup, the two entry points name one zone
     (is (= (ZoneId/systemDefault) (ZoneId/of (.getID (TimeZone/getDefault)))))))
+
+
+(deftest zone-rules-to-string
+  (is (= "ZoneRules[currentStandardOffset=Z]" (str (.getRules (ZoneId/of "UTC")))))
+  (is (= "ZoneRules[currentStandardOffset=-05:00]" (str (.getRules (ZoneId/of "America/New_York")))))
+  (is (= "ZoneRules[currentStandardOffset=+05:00]" (str (.getRules (ZoneOffset/ofHours 5))))))

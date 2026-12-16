@@ -372,3 +372,29 @@
         (java.util.TimeZone/setDefault (java.util.TimeZone/getTimeZone "America/New_York"))
         (is (contains? #{-18000 -14400} (.getTotalSeconds (.getOffset (OffsetDateTime/now)))))
         (finally (java.util.TimeZone/setDefault nil))))))
+
+
+;; --- local times at DST transitions (JVM-certified) ---------------------------
+(deftest dst-gap-and-overlap-resolution
+  (let [ny (ZoneId/of "America/New_York")
+        london (ZoneId/of "Europe/London")
+        paris (ZoneId/of "Europe/Paris")]
+    ;; gap: New York 2026-03-08 02:30 does not exist; java.time moves it
+    ;; forward by the gap (03:30 EDT)
+    (is (= "2026-03-08T03:30-04:00[America/New_York]"
+           (str (.atZone (LocalDateTime/parse "2026-03-08T02:30:00") ny))))
+    (is (= "2026-03-08T07:30:00Z"
+           (str (.toInstant (.atZone (LocalDateTime/parse "2026-03-08T02:30:00") ny)))))
+    ;; overlap: the earlier/pre-transition offset wins
+    (is (= "2026-11-01T01:30-04:00[America/New_York]"
+           (str (.atZone (LocalDateTime/parse "2026-11-01T01:30:00") ny))))
+    (is (= "2026-10-25T01:30+01:00[Europe/London]"
+           (str (.atZone (LocalDateTime/parse "2026-10-25T01:30:00") london))))
+    (is (= "2026-10-25T02:30+02:00[Europe/Paris]"
+           (str (.atZone (LocalDateTime/parse "2026-10-25T02:30:00") paris))))
+    ;; ZoneRules.getOffset(LocalDateTime) returns the before-transition offset
+    ;; in both a gap and an overlap, as the JDK does
+    (is (= -18000 (.getTotalSeconds (.getOffset (.getRules ny)
+                                                (LocalDateTime/parse "2026-03-08T02:30:00")))))
+    (is (= 3600 (.getTotalSeconds (.getOffset (.getRules london)
+                                              (LocalDateTime/parse "2026-10-25T01:30:00")))))))
