@@ -117,6 +117,19 @@
   (is (= "Tue, 3 Jun 2008 11:05:30 GMT"
          (.format DateTimeFormatter/RFC_1123_DATE_TIME (java.time.ZonedDateTime/of 2008 6 3 11 5 30 0 java.time.ZoneOffset/UTC)))))
 
+(deftest text-fields-parse
+  (let [rfc DateTimeFormatter/RFC_1123_DATE_TIME
+        zdt (fn [s f] (str (java.time.ZonedDateTime/parse s f)))]
+    (is (= "2026-01-02T14:48:06Z" (zdt "Fri, 02 Jan 2026 14:48:06 GMT" rfc)))
+    (is (= "2026-01-02T14:48:06Z" (zdt "Fri, 2 Jan 2026 14:48:06 GMT" rfc)))
+    (is (= "2026-01-02T14:48:06+02:00" (zdt "Fri, 2 Jan 2026 14:48:06 +0200" rfc)))
+    (is (= "2026-01-02T14:48:06Z" (str (.toInstant (java.time.ZonedDateTime/parse "Fri, 02 Jan 2026 14:48:06 GMT" rfc)))))
+    (is (= "2026-01-02T14:48:06Z" (str (java.time.OffsetDateTime/parse "Fri, 02 Jan 2026 14:48:06 GMT" rfc))))
+    (is (= "2026-05-04" (str (LocalDate/parse "Monday 4 May 2026" (DateTimeFormatter/ofPattern "EEEE d MMMM yyyy" java.util.Locale/ENGLISH)))))
+    (is (= "2026-03-04" (str (LocalDate/parse "4 mars 2026" (DateTimeFormatter/ofPattern "d MMMM yyyy" java.util.Locale/FRENCH)))))
+    (is (thrown? java.time.format.DateTimeParseException
+                 (java.time.ZonedDateTime/parse "Fri, 02 Foo 2026 14:48:06 GMT" rfc)))))
+
 (deftest with-zone-parses-in-the-override-zone
   (let [f (fn [z] (.withZone (DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm") z))]
     (is (= "2020-01-02T03:04-05:00[America/Toronto]" (str (java.time.ZonedDateTime/parse "2020-01-02 03:04" (f tor)))))

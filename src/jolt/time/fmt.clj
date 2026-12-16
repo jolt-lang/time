@@ -273,7 +273,7 @@
         (string? l) l :else "en"))
 
 ;; .parse below calls the pattern parsers defined further down in this file.
-(declare parse-with-pattern parse-fields-strict parse-zoned-strict strict-parseable?
+(declare strict-error! parse-with-pattern parse-fields-strict parse-zoned-strict strict-parseable?
          parsed-value accessor-of zoned-in)
 
 (__register-class-methods! :jolt.time/dt-formatter
@@ -299,7 +299,7 @@
                           (strict-parseable? (fmt-pattern self))
                           (accessor-of (parse-fields-strict (fmt-pattern self) str-s) zone true)
                           :else
-                          (accessor-of (parse-with-pattern (fmt-pattern self) str-s) zone true))]
+                          (accessor-of (parse-with-pattern (fmt-pattern self) str-s (fmt-locale self)) zone true))]
                 (.queryFrom query acc))))
    "toString" fmt-pattern})
 
@@ -619,7 +619,21 @@
 ;; Walk the pattern and input together: pattern letters consume digits into fields;
 ;; literals (quoted or plain) must match. Returns {:year :month :day :hour :min
 ;; :sec :nano :off}. Good enough for tick's parse-* with a custom formatter.
-(defn parse-with-pattern [pattern s]
+;; The month and day-of-week names are read in the formatter's locale; a name
+;; that isn't one throws, since the fields after it can't be found.
+(defn- name-at
+  "The [index end] of the longest of names that s carries at si, or throws."
+  [s si names]
+  (let [tail (subs s (min si (count s)))
+        hits (filter (fn [[_ nm]] (and (seq nm) (str/starts-with? tail nm)))
+                     (map-indexed vector names))]
+    (if (seq hits)
+      (let [[i nm] (apply max-key (comp count second) hits)] [i (+ si (count nm))])
+      (strict-error! s))))
+(defn- month-at [locale s si full?] (name-at s si (map #(month-name locale % full?) (range 1 13))))
+(defn- day-at [locale s si full?] (name-at s si (map #(day-name locale % full?) (range 1 8))))
+
+(defn parse-with-pattern [pattern s locale]
   (let [n (count pattern) sl (count s)]
     (letfn [(letter? [ch] (let [x (int ch)] (or (and (>= x 65) (<= x 90)) (and (>= x 97) (<= x 122)))))
             (digit? [ch] (let [x (int ch)] (and (>= x 48) (<= x 57))))
@@ -644,7 +658,11 @@
               (= c \[) (recur (if (section-present? pattern i n s si) (inc i) (section-end pattern i n)) si f)
               (= c \]) (recur (inc i) si f)
               (= c \y) (let [[v si'] (digits si (max k 4))] (recur (+ i k) si' (assoc f :year (if (<= k 2) (+ 2000 v) v))))
+              (and (= c \M) (> k 2)) (let [[mo si'] (month-at locale s si (= k 4))]
+                                       (recur (+ i k) si' (assoc f :month (inc mo))))
               (= c \M) (let [[v si'] (digits si 2)] (recur (+ i k) si' (assoc f :month v)))
+              ;; the day of week follows from the date, so it is only read past
+              (= c \E) (let [[_ si'] (day-at locale s si (= k 4))] (recur (+ i k) si' f))
               (= c \d) (let [[v si'] (digits si 2)] (recur (+ i k) si' (assoc f :day v)))
               (= c \H) (let [[v si'] (digits si 2)] (recur (+ i k) si' (assoc f :hour v)))
               (= c \m) (let [[v si'] (digits si 2)] (recur (+ i k) si' (assoc f :min v)))
@@ -665,6 +683,9 @@
                              (or (= (inc si) sl) (not (letter? (nth s (inc si))))))))
                 (let [end (loop [j si] (if (and (< j sl) (let [ch (nth s j)] (or (letter? ch) (digit? ch) (#{\/ \_ \+ \- \~ \.} ch)))) (recur (inc j)) j))]
                   (recur (+ i k) end (assoc f :zone (subs s si end))))
+              ;; RFC 1123 names a zero offset GMT
+              (and (#{\Z \z} c) (< si sl) (str/starts-with? (subs s si) "GMT"))
+                (recur (+ i k) (+ si 3) (assoc f :off 0 :has-off true))
               (or (= c \V) (= c \X) (= c \Z) (= c \z))
                 (if (and (< si sl) (#{\Z \z} (nth s si)))
                   (recur (+ i k) (inc si) (assoc f :off 0 :has-off true))
@@ -798,10 +819,11 @@
   (let [zone (impl/field fmt :zone)]
     (if (and (= :zoned (impl/field fmt :iso)) (str/includes? s "["))
       (let [x (zd/parse-zoned s)] (if zone (zoned-in x zone) x))
-      (accessor-of (parse-with-pattern (fmt-pattern fmt) s) zone false))))
+      (accessor-of (parse-with-pattern (fmt-pattern fmt) s (fmt-locale fmt)) zone false))))
 
 (defn- fmt-of [f] (if (and (impl/jt? f) (fmt? f)) (fmt-pattern f) (str f)))
-(defn- pfields [fmt s] (parse-with-pattern (fmt-of fmt) (str s)))
+(defn- pfields [fmt s]
+  (parse-with-pattern (fmt-of fmt) (str s) (if (and (impl/jt? fmt) (fmt? fmt)) (fmt-locale fmt) "en")))
 
 ;; formatter-aware parse, overriding the ISO-only statics for the 2-arg case.
 (defn- ldt-of [f] (l/local-dt (days-from-civil (:year f) (:month f) (:day f))
