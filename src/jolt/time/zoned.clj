@@ -198,9 +198,7 @@
   (let [id (z/zid-id (zdt-zid x))
         suf (z/zo-id (zdt-off x))
         base (iso-datetime-offset-str (zdt-ed x) (zdt-nod x) suf)]
-    (if (or (= id suf)
-            (and (pos? (count id))
-                 (let [c (nth id 0)] (or (= c \+) (= c \-) (= c \Z)))))
+    (if (or (= id suf) (= id "Z") (z/fixed-offset-zone? id))
       base
       (str base "[" id "]"))))
 
@@ -722,7 +720,7 @@
 (defn- clock-key [c] (mapv #(impl/field c %) [:kind :nanos :zone :base]))
 (impl/register-type! :jolt.time/clock
   {:eq (fn [a b] (= (clock-key a) (clock-key b))) :hash (fn [c] (hash (clock-key c))) :str clock->string :cmp nil
-   :classes #{"java.time.Clock" "Clock"}})
+   :classes #{"java.time.Clock" "Clock" "java.time.InstantSource" "InstantSource"}})
 (defn- clock-zone [x] (or (zone-of x) (z/zone-id-of x)))
 (defn- with-clock-zone [c zone]
   (clock (impl/field c :kind) (impl/field c :ms) zone

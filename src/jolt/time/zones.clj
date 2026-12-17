@@ -128,23 +128,28 @@
 ;; otherwise. parse-zone-offset stays lenient for internal callers; only the
 ;; static is strict ("UTC" reaching it used to answer 0 and malli's
 ;; (not (validate :time/zone-offset "UTC")) failed).
+(defn- bad-zone-id! [what s]
+  (throw (jolt.host/throwable "java.time.DateTimeException" (str "Invalid ID for " what s))))
 (defn- zone-offset-of-strict [s0]
-  (let [s (str s0)
-        bad! (fn [] (throw (jolt.host/throwable
-                            "java.time.DateTimeException"
-                            (str "Invalid ID for ZoneOffset, invalid format: " s))))]
-    (cond
-      (= s "Z") (zone-offset 0)
-      (and (pos? (count s)) (#{\+ \-} (nth s 0))
-           (re-matches #"[+-](\d|\d{2}|\d{2}:\d{2}|\d{2}:\d{2}:\d{2}|\d{4}|\d{6})" s))
-      (let [sign (if (= \- (nth s 0)) -1 1)
-            digits (str/replace (subs s 1) ":" "")
-            width (count digits)
-            h (or (parse-long (if (= width 1) digits (subs digits 0 2))) 0)
-            m (if (>= width 4) (or (parse-long (subs digits 2 4)) 0) 0)
-            sec (if (= width 6) (or (parse-long (subs digits 4 6)) 0) 0)]
-        (checked-zone-offset-components (* sign h) (* sign m) (* sign sec)))
-      :else (bad!))))
+  (let [given (str s0)
+        ;; +h is read as +0h, and reported so too
+        s (if (= 2 (count given)) (str (nth given 0) "0" (nth given 1)) given)
+        bad! (fn [why] (bad-zone-id! "ZoneOffset, " (str why ": " s)))
+        colon (fn [i] (when-not (= \: (nth s i)) (bad! "colon not found when expected")))
+        two (fn [i] (or (when (every? #(<= 48 (int (nth s %)) 57) [i (inc i)])
+                          (parse-long (subs s i (+ i 2))))
+                        (bad! "non numeric characters found")))]
+    (if (= s "Z")
+      (zone-offset 0)
+      (let [[h m sec] (case (count s)
+                        3 [(two 1) 0 0]
+                        5 [(two 1) (two 3) 0]
+                        6 [(two 1) (do (colon 3) (two 4)) 0]
+                        7 [(two 1) (two 3) (two 5)]
+                        9 [(two 1) (do (colon 3) (two 4)) (do (colon 6) (two 7))]
+                        (bad! "invalid format"))
+            sign (case (nth s 0) \+ 1 \- -1 (bad! "plus/minus not found when expected"))]
+        (checked-zone-offset-components (* sign h) (* sign m) (* sign sec))))))
 
 (statics! ["ZoneOffset" "java.time.ZoneOffset"]
   {"of" zone-offset-of-strict
@@ -177,7 +182,7 @@
    "Australia/Sydney" [36000 :au] "Australia/Melbourne" [36000 :au] "Australia/Adelaide" [34200 :au]
    "Pacific/Auckland" [43200 :nz]})
 
-(def ^:private short-ids
+(def short-ids
   {"ACT" "Australia/Darwin" "AET" "Australia/Sydney" "AGT" "America/Argentina/Buenos_Aires"
    "ART" "Africa/Cairo" "AST" "America/Anchorage" "BET" "America/Sao_Paulo" "BST" "Asia/Dhaka"
    "CAT" "Africa/Harare" "CNT" "America/St_Johns" "CST" "America/Chicago" "CTT" "Asia/Shanghai"
@@ -214,7 +219,7 @@
             (if (or (>= secs spring) (< secs fall)) (+ std dst-saving) std))
       std)))
 
-(defn- fixed-offset-zone? [id]
+(defn fixed-offset-zone? [id]
   (and (pos? (count id)) (let [c (nth id 0)] (or (= c \+) (= c \-)))))
 (defn- slash? [id] (boolean (str/index-of id \/)))
 (def ^:private available-zone-ids (delay (set zone-ids/ids)))
@@ -382,32 +387,30 @@
   {"getId" zid-id
    "getRules" (fn [z] (zone-rules (zid-id z) (zid-off z)))
    "normalized" (fn [z] (if (fixed-zone-id? (zid-id z)) (zone-offset (zid-off z)) z))
-   "getDisplayName" (fn [z & _] (zid-id z))
    "equals" (fn [z o] (boolean (and (impl/jt? o) (zid? o) (= (zid-id z) (zid-id o)))))
    "hashCode" (fn [z] (hash (zid-id z))) "toString" zid-id})
 
-;; ZoneId/of validates the ID shape like the JVM — one-char ids other than Z,
+;; ZoneId/of validates the ID shape like the JVM: a one-char id other than Z,
 ;; an invalid offset form, or a region with an illegal character (malli probes
-;; "UTC'") throw DateTimeException. A region missing from the tz database
+;; "UTC'") throws DateTimeException. A region missing from the tz database
 ;; throws ZoneRulesException.
 (def ^:private region-id-re #"[A-Za-z][A-Za-z0-9~/._+-]*")
 (defn zone-id-of-strict [z]
   (if (and (impl/jt? z) (or (zo? z) (zid? z)))
     (zone-id-of z)
-    (let [id (str z)
-          bad! (fn [] (throw (jolt.host/throwable
-                              "java.time.DateTimeException"
-                              (str "Invalid ID for ZoneId, invalid format: " id))))]
+    (let [id (str z)]
       (cond
         ;; an offset id is a ZoneOffset, as the JDK's ZoneId.of answers
-        (= id "Z") (zone-offset-of-strict id)
-        (= 1 (count id)) (bad!)
-        (#{\+ \-} (nth id 0)) (zone-offset-of-strict id)
-        :else (if-let [[_ pfx suffix] (re-matches #"(UTC|GMT|UT)([+-].+)?" id)]
-                (do (when suffix (zone-offset-of-strict suffix))
+        (or (<= (count id) 1) (#{\+ \-} (nth id 0))) (zone-offset-of-strict id)
+        :else (if-let [[_ suffix] (re-matches #"(?:UTC|GMT|UT)([+-].*)?" id)]
+                (do (when suffix
+                      (try (zone-offset-of-strict suffix)
+                           (catch java.time.DateTimeException _
+                             (bad-zone-id! "offset-based ZoneId: " id))))
                     (zone-id-of id))
                 (cond
-                  (not (re-matches region-id-re id)) (bad!)
+                  (not (re-matches region-id-re id))
+                  (bad-zone-id! "region-based ZoneId, invalid format: " id)
                   (contains? @available-zone-ids id) (zone-id-of id)
                   :else (throw (jolt.host/throwable
                                 "java.time.zone.ZoneRulesException"

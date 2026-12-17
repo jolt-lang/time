@@ -13,6 +13,7 @@
             [jolt.time.parsed :as p]
             [jolt.time.pattern :as pat]
             [jolt.time.year :as y]
+            [jolt.time.zone-names :as zn]
             [jolt.time.instant :as inst]
             [jolt.time.zones :as z]
             [jolt.time.zoned :as zd]))
@@ -236,6 +237,12 @@
         :else (throw (host/throwable "java.lang.IllegalArgumentException"
                                      "Either the date or time style must be non-null"))))
 
+;; a zone has no narrow name, and NARROW_STANDALONE reads as the short one
+(defn- zone-text [style generic?]
+  (when (nil? style) (null! "textStyle"))
+  (let [n (loc/text-style-name style)]
+    {:k :zone-text :generic? generic? :full? (str/starts-with? n "FULL") :style n}))
+
 (__register-class-methods! :jolt.time/dtf-builder
   {"appendPattern" (fn [b s] (if (nil? s) (null! "pattern") (swap-builder! b pat/add-pattern (str s))))
    "appendLiteral" (fn [b s] (if (nil? s) (null! "literal") (swap-builder! b pat/literal (str s))))
@@ -264,10 +271,9 @@
    "appendZoneRegionId" (fn [b] (swap-builder! b pat/add {:k :zone-id :shown "ZoneRegionId()"}))
    "appendZoneOrOffsetId" (fn [b] (swap-builder! b pat/add {:k :zone-id :shown "ZoneOrOffsetId()"}))
    "appendZoneText" (fn [b style & _]
-                      (swap-builder! b pat/add {:k :zone-text :full? (str/starts-with? (loc/text-style-name style) "FULL")}))
+                      (swap-builder! b pat/add (zone-text style false)))
    "appendGenericZoneText" (fn [b style & _]
-                             (swap-builder! b pat/add {:k :zone-text :generic? true
-                                                       :full? (str/starts-with? (loc/text-style-name style) "FULL")}))
+                             (swap-builder! b pat/add (zone-text style true)))
    "appendDayPeriodText" (fn [b style]
                            (swap-builder! b pat/add {:k :day-period
                                                      :style (first (str/split (loc/text-style-name style) #"_"))}))
@@ -401,3 +407,30 @@
 (register-parse! "MonthDay" (constantly nil)
                  #(MonthDay/from %)
                  (iso (lit "--") (num2 "MONTH_OF_YEAR") (lit "-") (num2 "DAY_OF_MONTH")) (constantly nil))
+
+;; --- the names of a zone ------------------------------------------------------
+;; ZoneId.getDisplayName is the zone's generic name in a style and locale, and
+;; java.util.TimeZone's the standard or daylight one.
+(defn- zone-display-name [zone style locale]
+  (when (nil? style) (null! "textStyle"))
+  (when (nil? locale) (null! "locale"))
+  (let [id (str zone) n (loc/text-style-name style)]
+    (or (when-not (or (= n "NARROW") (z/zo? zone))
+          (zn/zone-name (zn/locale-of (loc/locale-id locale)) id (str/starts-with? n "FULL") :generic))
+        id)))
+(doseq [t [:jolt.time/zone-id :jolt.time/zone-offset]]
+  (__register-class-methods! t {"getDisplayName" zone-display-name}))
+
+(defn- time-zone-name
+  ([tz] (time-zone-name tz false 1 (loc/default-locale)))
+  ([tz locale] (time-zone-name tz false 1 locale))
+  ([tz daylight? style] (time-zone-name tz daylight? style (loc/default-locale)))
+  ([tz daylight? style locale]
+   (when-not (#{0 1} style)
+     (throw (host/throwable "java.lang.IllegalArgumentException" (str "Illegal style: " style))))
+   (when (nil? locale) (null! "locale"))
+   (let [id (.getID ^java.util.TimeZone tz) names (zn/locale-of (loc/locale-id locale))
+         named #(zn/zone-name names % (= 1 style) (if daylight? :daylight :standard))]
+     (or (named id) id))))
+(host/extend-class! "java.util.TimeZone" {:methods {"getDisplayName" time-zone-name}})
+(statics! ["java.util.TimeZone" "TimeZone"] {"SHORT" 0 "LONG" 1})
