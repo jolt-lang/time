@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.23] - 2026-12-16
+
 ### Added
 
 - Time-zone names in German, French, Spanish, Italian, Japanese, Korean, Dutch, Portuguese, Russian and Chinese. `z`, `zzzz`, `v` and `vvvv` print and parse them, with a country's own where they differ (`fr-CA`, `pt-PT`, `es-MX`, `en-AU`). Chinese is Simplified for `zh`, `zh-CN`, `zh-SG` and `zh-Hans`, Traditional for `zh-TW`, `zh-HK`, `zh-MO` and `zh-Hant`. They were English in every locale, and still are in a language this library has no text for.
