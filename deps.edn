@@ -29,7 +29,13 @@
                             "java.time.OffsetDateTime"
                             "java.time.OffsetTime"
                             "java.time.Clock"
-                            "java.util.Locale"]}
+                            "java.util.Locale"
+                            ;; members this library adds to core's TimeZone: a
+                            ;; class claim on it is dropped, so these say which
+                            ;; calls load jolt.time (jolt#2421)
+                            "java.util.TimeZone#getDisplayName"
+                            "java.util.TimeZone#SHORT"
+                            "java.util.TimeZone#LONG"]}
 
  ;; cljc.java-time hard-depends on cljs.java-time, its ClojureScript half: .cljs
  ;; sources plus an 11.7 MB js-joda externs file that nothing on the jolt path
