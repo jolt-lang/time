@@ -1,6 +1,8 @@
 (ns jolt.time.fmt-test
   "Stage 6 gate: DateTimeFormatter. JVM-certified values. Run under JOLT_NO_JAVA_TIME=1."
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.edn]
+            [clojure.string]
+            [clojure.test :refer [deftest is]]
             [jolt.time.fmt]
             [jolt.time.impl])
   (:import [java.time LocalDate LocalDateTime LocalTime Instant YearMonth]
@@ -572,3 +574,18 @@
     (is (= ResolverStyle/STRICT (.getResolverStyle (strict "uuuu-MM-dd"))))
     (is (= ResolverStyle/SMART (.getResolverStyle (DateTimeFormatter/ofPattern "uuuu-MM-dd"))))
     (is (instance? java.time.format.ResolverStyle ResolverStyle/STRICT))))
+
+;; deps.edn claims TimeZone members as "Class#member", so a program that only
+;; names core's TimeZone still loads this library on the first such call
+;; (jolt#2421). Each claimed member has to be one the library registers.
+(deftest timezone-members-deps-claims
+  (let [claims (filter #(clojure.string/includes? % "#")
+                       (get-in (clojure.edn/read-string (slurp "deps.edn")) [:jolt/provides 'jolt.time]))
+        tz (java.util.TimeZone/getTimeZone "America/New_York")]
+    (is (= ["java.util.TimeZone#getDisplayName" "java.util.TimeZone#SHORT" "java.util.TimeZone#LONG"]
+           (vec claims)))
+    (is (= [0 1] [java.util.TimeZone/SHORT java.util.TimeZone/LONG]))
+    (is (= ["Eastern Standard Time" "Eastern Standard Time" "EDT" "Nordamerikanische Ostküsten-Normalzeit"]
+           [(.getDisplayName tz) (.getDisplayName tz java.util.Locale/US)
+            (.getDisplayName tz true java.util.TimeZone/SHORT)
+            (.getDisplayName tz false java.util.TimeZone/LONG java.util.Locale/GERMAN)]))))

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `TimeZone.getDisplayName`, `TimeZone/SHORT` and `TimeZone/LONG` work in a program that names only `java.util.TimeZone`, with jolt after 0.8.35. `TimeZone` is core's class, so nothing loaded this library and the calls were missing until something else, such as `ZoneId`, did. `deps.edn` now claims those members (jolt#2421). On an older jolt, `(require 'jolt.time)` first.
+
 ## [0.0.23] - 2026-12-16
 
 ### Added
