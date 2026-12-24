@@ -589,3 +589,29 @@
            [(.getDisplayName tz) (.getDisplayName tz java.util.Locale/US)
             (.getDisplayName tz true java.util.TimeZone/SHORT)
             (.getDisplayName tz false java.util.TimeZone/LONG java.util.Locale/GERMAN)]))))
+
+;; Year.parse reads one to nine digits with an optional sign, where a uuuu pattern
+;; wants four or a sign. JVM-certified on JDK 21.
+(deftest year-parse-any-width
+  (let [parse #(try (.getValue (java.time.Year/parse %))
+                    (catch java.time.format.DateTimeParseException e (.getMessage e)))]
+    (is (= [0 0 1 12 123 2024 12345 999999999 -1 -123 0 -999999999 2024 123 0]
+           (mapv parse ["0" "0000" "0001" "12" "123" "2024" "12345" "999999999" "-1" "-123" "-0" "-999999999"
+                        "+2024" "+123" "+0"])))
+    (is (= ["Text '1234567890' could not be parsed, unparsed text found at index 9"
+            "Text '+1000000000' could not be parsed, unparsed text found at index 10"
+            "Text '20a4' could not be parsed, unparsed text found at index 2"
+            "Text '' could not be parsed at index 0"
+            "Text '+-1' could not be parsed at index 1"]
+           (mapv parse ["1234567890" "+1000000000" "20a4" "" "+-1"])))))
+
+(deftest month-day-parse-checks-the-day
+  (let [parse #(try (str (%)) (catch java.time.DateTimeException e (.getMessage e)))
+        md (java.time.format.DateTimeFormatter/ofPattern "MM-dd")]
+    (is (= ["--02-29" "--12-31" "--02-29"]
+           [(parse #(java.time.MonthDay/parse "--02-29")) (parse #(java.time.MonthDay/parse "--12-31"))
+            (parse #(java.time.MonthDay/parse "02-29" md))]))
+    (is (= [true true true]
+           (mapv #(clojure.string/includes? (parse %) "Unable to obtain MonthDay from TemporalAccessor: {")
+                 [#(java.time.MonthDay/parse "--02-30") #(java.time.MonthDay/parse "--04-31")
+                  #(java.time.MonthDay/parse "02-30" md)])))))

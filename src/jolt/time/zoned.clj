@@ -107,11 +107,13 @@
 ;; ClassCastException, and it answers a field DIFFERENCE where it has one, not a
 ;; sign. Core's own types answer that way only in jolt releases after 0.8.22, so the order
 ;; of a LocalDateTime is computed here rather than asked of it.
+(defn- refuse-cast! [cls o]
+  (throw (if (nil? o)
+           (jolt.host/throwable "java.lang.NullPointerException" "other")
+           (jolt.host/throwable "java.lang.ClassCastException"
+                                (str "class " (.getName (class o)) " cannot be cast to class " cls)))))
 (defn- cast-to! [pred cls o]
-  (when-not (and (impl/jt? o) (pred o))
-    (throw (jolt.host/throwable "java.lang.ClassCastException"
-                                (str "class " (.getName (class o)) " cannot be cast to class " cls))))
-  o)
+  (if (and (impl/jt? o) (pred o)) o (refuse-cast! cls o)))
 (defn- first-nonzero [& cs] (or (some #(when-not (zero? %) %) cs) 0))
 ;; LocalDateTime.compareTo: the date's field differences, then LocalTime's
 ;; Integer.compare of each field (the nano of day orders the same way)
@@ -238,12 +240,9 @@
               "java.time.temporal.Temporal" "Temporal" "java.time.temporal.TemporalAccessor" "TemporalAccessor"
               "java.lang.Comparable" "Comparable"}})
 
-(defn- other-nanos [o]
-  (condp = (impl/type-of o)
-    :jolt.time/zoned-date-time (zdt->nanos o)
-    :jolt.time/offset-date-time (- (+ (* (impl/field o :ed) npd) (impl/field o :nod)) (* (impl/field o :off) nps))
-    :jolt.time/instant (inst/inst-nanos o)
-    (throw (ex-info "not a comparable instant" {:o o}))))
+;; what isBefore, isAfter and isEqual compare with: a value of their own class
+(defn- zdt-peer-nanos [o]
+  (if (zdt? o) (zdt->nanos o) (refuse-cast! "java.time.chrono.ChronoZonedDateTime" o)))
 
 (__register-class-methods! :jolt.time/zoned-date-time
   (merge
@@ -284,8 +283,8 @@
     "withZoneSameLocal" (fn [x zone] (zoned-of-ldt (zdt-ldt x) zone))
     "withEarlierOffsetAtOverlap" (fn [x] (at-overlap x :old))
     "withLaterOffsetAtOverlap" (fn [x] (at-overlap x :new))
-    "isBefore" (fn [x o] (< (zdt->nanos x) (other-nanos o))) "isAfter" (fn [x o] (> (zdt->nanos x) (other-nanos o)))
-    "isEqual" (fn [x o] (= (zdt->nanos x) (other-nanos o)))
+    "isBefore" (fn [x o] (< (zdt->nanos x) (zdt-peer-nanos o))) "isAfter" (fn [x o] (> (zdt->nanos x) (zdt-peer-nanos o)))
+    "isEqual" (fn [x o] (= (zdt->nanos x) (zdt-peer-nanos o)))
     "compareTo" (fn [x o] (zdt-cmp x (cast-to! zdt? "java.time.chrono.ChronoZonedDateTime" o)))
     "equals" (fn [x o] (boolean (and (impl/jt? o) (zdt? o) (= (zdt->nanos x) (zdt->nanos o)) (= (z/zid-id (zdt-zid x)) (z/zid-id (zdt-zid o))))))
     "hashCode" (fn [x] (hash (zdt->nanos x))) "toString" zdt->string}))
@@ -495,6 +494,7 @@
 
 (defn- odt-ldt [x] (l/local-dt (odt-ed x) (odt-nod x)))
 (defn- odt->nanos [x] (- (+ (* (odt-ed x) npd) (odt-nod x)) (* (odt-off x) nps)))
+(defn- odt-peer-nanos [o] (if (odt? o) (odt->nanos o) (refuse-cast! "java.time.OffsetDateTime" o)))
 (defn- orewrap [x ldt] (odt (l/ldt-epoch-day ldt) (l/ldt-nod ldt) (odt-off x)))
 (defn- offset-of-ldt [ldt off] (odt (l/ldt-epoch-day ldt) (l/ldt-nod ldt) (z/parse-zone-offset (if (impl/jt? off) (z/zo-id (z/zo-secs off)) off))))
 (defn- odt->string [x] (iso-datetime-offset-str (odt-ed x) (odt-nod x) (z/zo-id (odt-off x))))
@@ -532,8 +532,8 @@
                                          (odt (u/floor-div local npd) (u/floor-mod local npd) secs)))
    "withOffsetSameLocal" (fn [x off] (odt (odt-ed x) (odt-nod x) (z/zo-secs off)))
    "atZoneSameInstant" (fn [x zone] (zoned-of-instant (odt->nanos x) zone))
-   "isBefore" (fn [x o] (< (odt->nanos x) (other-nanos o))) "isAfter" (fn [x o] (> (odt->nanos x) (other-nanos o)))
-   "isEqual" (fn [x o] (= (odt->nanos x) (other-nanos o)))
+   "isBefore" (fn [x o] (< (odt->nanos x) (odt-peer-nanos o))) "isAfter" (fn [x o] (> (odt->nanos x) (odt-peer-nanos o)))
+   "isEqual" (fn [x o] (= (odt->nanos x) (odt-peer-nanos o)))
    "compareTo" (fn [x o] (odt-cmp x (cast-to! odt? "java.time.OffsetDateTime" o)))
    "equals" (fn [x o] (boolean (and (impl/jt? o) (odt? o) (odt-equal? x o))))
    "hashCode" (fn [x] (hash (odt->nanos x))) "toString" odt->string})
@@ -591,10 +591,17 @@
 (defn- ot-nod [x] (impl/field x :nod)) (defn- ot-off [x] (impl/field x :off))
 (defn- zo-secs* [off] (cond (and (impl/jt? off) (z/zo? off)) (z/zo-secs off)
                             (and (impl/jt? off) (z/zid? off)) (z/zid-off off) :else (z/parse-zone-offset off)))
-(defn- ot? [x] (= :jolt.time/offset-time (impl/type-of x)))
+(defn- ot? [x] (identical? :jolt.time/offset-time (impl/type-of x)))
+(defn- ot->nanos [x] (- (ot-nod x) (* (ot-off x) nps)))
 (defn- ot-cmp [a b]
-  (let [c (compare (- (ot-nod a) (* (ot-off a) nps)) (- (ot-nod b) (* (ot-off b) nps)))]
+  (let [c (compare (ot->nanos a) (ot->nanos b))]
     (if (zero? c) (compare (ot-nod a) (ot-nod b)) c)))
+;; nanos from the OffsetTime O to X on the UTC line; another class is refused
+(defn- ot-since [x o]
+  (if (ot? o)
+    (let [nanos (- (impl/field x :nod) (impl/field o :nod)) a (impl/field x :off) b (impl/field o :off)]
+      (if (= a b) nanos (- nanos (* (- a b) nps))))
+    (refuse-cast! "java.time.OffsetTime" o)))
 (impl/register-type! :jolt.time/offset-time
   {:eq (fn [a b] (and (= (ot-nod a) (ot-nod b)) (= (ot-off a) (ot-off b)))) :hash (fn [x] (ot-nod x))
    :str (fn [x] (str (u/iso-time-str (ot-nod x)) (offset-suffix (ot-off x))))
@@ -607,8 +614,8 @@
    "getSecond" (fn [x] (l/lt-second (ot-nod x))) "getNano" (fn [x] (l/lt-nano (ot-nod x)))
    "getOffset" (fn [x] (z/zone-offset (ot-off x))) "toLocalTime" (fn [x] (l/local-time (ot-nod x)))
    "compareTo" (fn [x o] (ot-cmp x (cast-to! ot? "java.time.OffsetTime" o)))
-   "isBefore" (fn [x o] (< (- (ot-nod x) (* (ot-off x) nps)) (- (ot-nod o) (* (ot-off o) nps))))
-   "isAfter" (fn [x o] (> (- (ot-nod x) (* (ot-off x) nps)) (- (ot-nod o) (* (ot-off o) nps))))
+   "isBefore" (fn [x o] (neg? (ot-since x o)))
+   "isAfter" (fn [x o] (pos? (ot-since x o)))
    "equals" (fn [x o] (boolean (and (impl/jt? o) (= :jolt.time/offset-time (impl/type-of o))
                                     (= (ot-nod x) (ot-nod o)) (= (ot-off x) (ot-off o)))))
    "hashCode" (fn [x] (ot-nod x))
@@ -955,10 +962,10 @@
    "withOffsetSameLocal" (fn [x off] (ot (ot-nod x) (z/zo-secs off)))
    "withOffsetSameInstant" (fn [x off] (ot-same-instant x (z/zo-secs off)))
    "atDate" (fn [x date] (odt (l/ld-epoch-day date) (ot-nod x) (ot-off x)))
-   "isEqual" (fn [x o] (zero? (- (- (ot-nod x) (* (ot-off x) nps)) (- (ot-nod o) (* (ot-off o) nps)))))
+   "isEqual" (fn [x o] (zero? (ot-since x o)))
    "until" (fn [x o unit]
              (let [label (unit-label unit) o (OffsetTime/from o)]
                (if (time-units label)
-                 (quot (- (- (ot-nod o) (* (ot-off o) nps)) (- (ot-nod x) (* (ot-off x) nps)))
+                 (quot (- (ot->nanos o) (ot->nanos x))
                        (u/chrono-unit-nanos label))
                  (.until (ot-time x) (ot-time o) unit))))})

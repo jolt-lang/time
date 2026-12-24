@@ -402,11 +402,20 @@
 (register-parse! "YearMonth" (constantly nil)
                  #(YearMonth/from %)
                  (iso (year10 "YEAR") (lit "-") (num2 "MONTH_OF_YEAR")) (constantly nil))
+;; lenient, unlike the year of the other types: "123" and "+2024" are years
 (register-parse! "Year" (constantly nil)
-                 #(Year/from %) (iso (year10 "YEAR")) (constantly nil))
+                 #(Year/from %) (iso (strict false) #(pat/value % "YEAR" 1 10 :normal))
+                 #(Year/of (y/parse-year %)))
+;; MonthDay/from takes February 30 in jolt up to 0.8.36
+(defn- month-day-from [parsed]
+  (let [md (MonthDay/from parsed)]
+    (if (<= (.getDayOfMonth md) (u/len-of-month 2000 (.getMonthValue md)))
+      md
+      (l/from-dte! "MonthDay" parsed))))
 (register-parse! "MonthDay" (constantly nil)
-                 #(MonthDay/from %)
-                 (iso (lit "--") (num2 "MONTH_OF_YEAR") (lit "-") (num2 "DAY_OF_MONTH")) (constantly nil))
+                 month-day-from
+                 (iso (lit "--") (num2 "MONTH_OF_YEAR") (lit "-") (num2 "DAY_OF_MONTH"))
+                 #(let [[m d] (y/parse-month-day %)] (MonthDay/of m d)))
 
 ;; --- the names of a zone ------------------------------------------------------
 ;; ZoneId.getDisplayName is the zone's generic name in a style and locale, and
