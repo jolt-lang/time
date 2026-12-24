@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.25] - 2026-12-24
+
+### Fixed
+
+- `Year/parse` reads one to nine digits with an optional sign, such as `"0"`, `"123"`, `"12345"`, `"-123"` and `"+2024"`, as the JDK does. Loading this library narrowed it to four digits.
+- `isBefore`, `isAfter` and `isEqual` of `ZonedDateTime`, `OffsetDateTime` and `OffsetTime` refuse a value of another class with a `ClassCastException`, and nil with a `NullPointerException`, as the JDK does. A `ZonedDateTime` compared with an `OffsetDateTime` or an `Instant` used to answer; convert both to one type first, with `toInstant` for example.
+- `MonthDay/parse` refuses a day its month doesn't have, such as `"--02-30"`.
+
 ## [0.0.24] - 2026-12-22
 
 ### Fixed

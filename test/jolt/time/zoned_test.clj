@@ -398,3 +398,34 @@
                                                 (LocalDateTime/parse "2026-03-08T02:30:00")))))
     (is (= 3600 (.getTotalSeconds (.getOffset (.getRules london)
                                               (LocalDateTime/parse "2026-10-25T01:30:00")))))))
+
+;; isBefore, isAfter and isEqual take their own class only: another is a
+;; ClassCastException, even one that names an instant, and nil a
+;; NullPointerException. JVM-certified on JDK 21.
+(deftest comparisons-refuse-other-classes
+  (let [off (ZoneOffset/ofHours 1)
+        zdt (ZonedDateTime/of 2024 1 2 3 4 0 0 off)
+        odt (OffsetDateTime/of 2024 1 2 3 4 0 0 off)
+        ot (OffsetTime/of 3 4 0 0 off)
+        values [zdt odt ot (.toInstant odt) (.toLocalDateTime odt) (.toLocalTime odt) "2024" 1 nil]
+        answer (fn [f] (try (f) (catch ClassCastException _ :cce) (catch NullPointerException _ :npe)))
+        answers (fn [x] (mapv (fn [o] [(answer #(.isBefore x o)) (answer #(.isAfter x o)) (answer #(.isEqual x o))])
+                              values))
+        same [false false true]
+        cce [:cce :cce :cce]
+        npe [:npe :npe :npe]]
+    (is (= [same cce cce cce cce cce cce cce npe] (answers zdt)))
+    (is (= [cce same cce cce cce cce cce cce npe] (answers odt)))
+    (is (= [cce cce same cce cce cce cce cce npe] (answers ot)))
+    (is (= [true false false]
+           [(.isBefore zdt (.plusNanos zdt 1)) (.isAfter zdt (.plusNanos zdt 1)) (.isEqual zdt (.plusNanos zdt 1))]))
+    (is (= [true false false]
+           [(.isBefore odt (.plusNanos odt 1)) (.isAfter odt (.plusNanos odt 1)) (.isEqual odt (.plusNanos odt 1))]))
+    (is (= [true false false]
+           [(.isBefore ot (.plusNanos ot 1)) (.isAfter ot (.plusNanos ot 1)) (.isEqual ot (.plusNanos ot 1))]))
+    ;; 02:04Z is the same instant of the day as 03:04+01:00
+    (let [utc (OffsetTime/of 2 4 0 0 ZoneOffset/UTC)]
+      (is (= [true false [true false] [false true]]
+             [(.isEqual ot utc) (.isBefore ot utc)
+              [(.isBefore ot (.plusNanos utc 1)) (.isAfter ot (.plusNanos utc 1))]
+              [(.isBefore ot (.minusNanos utc 1)) (.isAfter ot (.minusNanos utc 1))]])))))
