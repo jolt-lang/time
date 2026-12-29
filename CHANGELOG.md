@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.26] - 2026-12-29
+
 ### Fixed
 
 - `now` of `Instant`, `LocalDate`, `LocalTime`, `LocalDateTime`, `ZonedDateTime`, `OffsetDateTime` and `OffsetTime` reads a program's own `Clock`, a `proxy` of the class, and so do `Clock/offset` and `Clock/tick` over one. They read the wall clock.
