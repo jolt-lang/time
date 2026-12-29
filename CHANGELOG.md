@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.26] - 2026-12-29
+
+### Fixed
+
+- `now` of `Instant`, `LocalDate`, `LocalTime`, `LocalDateTime`, `ZonedDateTime`, `OffsetDateTime` and `OffsetTime` reads a program's own `Clock`, a `proxy` of the class, and so do `Clock/offset` and `Clock/tick` over one. They read the wall clock.
+- Those, with an argument, take only a `Clock` or a `ZoneId` (`Instant/now` only a `Clock`), and `Clock/offset` and `Clock/tick` only a `Clock`, with the JDK's exceptions for nil and for anything else. nil used to stand for no argument, a string was read as a zone id, and any other value could be taken for the wall clock.
+
 ## [0.0.25] - 2026-12-24
 
 ### Fixed

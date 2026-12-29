@@ -135,6 +135,50 @@
   (is (some? (LocalDateTime/now (ZoneId/of "Australia/Sydney"))))
   (is (some? (OffsetDateTime/now (ZoneId/of "Australia/Sydney")))))
 
+(deftest now-reads-a-programs-own-clock
+  ;; a proxy of Clock, and an offset or a tick over one, read the proxy's instant
+  ;; and zone; they read the wall clock
+  (let [syd (ZoneId/of "Australia/Sydney")
+        c   (proxy [Clock] [] (getZone [] syd) (instant [] (Instant/ofEpochSecond 0 5)))
+        hour (java.time.Duration/ofHours 1)
+        sec  (java.time.Duration/ofSeconds 1)]
+    (is (= ["1970-01-01T00:00:00.000000005Z" "1970-01-01" "10:00:00.000000005"
+            "1970-01-01T10:00:00.000000005"
+            "1970-01-01T10:00:00.000000005+10:00[Australia/Sydney]"
+            "1970-01-01T10:00:00.000000005+10:00" "10:00:00.000000005+10:00"]
+           (mapv str [(Instant/now c) (LocalDate/now c) (LocalTime/now c) (LocalDateTime/now c)
+                      (ZonedDateTime/now c) (OffsetDateTime/now c) (OffsetTime/now c)])))
+    (is (= "1970-01-01T01:00:00.000000005Z" (str (.instant (Clock/offset c hour)))))
+    (is (= "1970-01-01T11:00:00.000000005" (str (LocalDateTime/now (Clock/offset c hour)))))
+    (is (= "1970-01-01T00:00:00Z" (str (.instant (Clock/tick c sec)))))
+    (is (= syd (.getZone (Clock/offset c hour)))))
+  ;; withZone on a derived clock asks its base for one
+  (let [c (proxy [Clock] []
+            (getZone [] ZoneOffset/UTC)
+            (instant [] (Instant/ofEpochSecond 0))
+            (withZone [z] (Clock/fixed (Instant/ofEpochSecond 7) z)))
+        later (.withZone (Clock/offset c (java.time.Duration/ofSeconds 1)) (ZoneId/of "Asia/Kolkata"))]
+    (is (= "1970-01-01T00:00:08Z" (str (.instant later))))
+    (is (= "1970-01-01T05:30:08" (str (LocalDateTime/now later))))))
+
+(deftest now-refuses-what-is-no-clock-or-zone
+  (let [t (fn [f x] (try (f x) :answered
+                         (catch Exception e [(.getSimpleName (class e)) (ex-message e)])))
+        no-overload ["IllegalArgumentException" "No matching method now found taking 1 args"]
+        nows [#(ZonedDateTime/now %) #(OffsetDateTime/now %) #(OffsetTime/now %)
+              #(LocalDate/now %) #(LocalTime/now %) #(LocalDateTime/now %)]]
+    (doseq [f nows]
+      ;; the message is "clock" or "zone", by the overload reflection finds first
+      (is (= "NullPointerException" (first (t f nil))))
+      (is (= no-overload (t f "UTC")))
+      (is (= no-overload (t f 5))))
+    (is (= ["NullPointerException" "clock"] (t #(Instant/now %) nil)))
+    (is (= "ClassCastException" (first (t #(Instant/now %) 5))))
+    (is (= "ClassCastException" (first (t #(Instant/now %) (ZoneId/of "UTC")))))
+    (doseq [f [#(Clock/offset % (java.time.Duration/ofSeconds 1)) #(Clock/tick % (java.time.Duration/ofSeconds 1))]]
+      (is (= ["NullPointerException" "baseClock"] (t f nil)))
+      (is (= "ClassCastException" (first (t f 5)))))))
+
 (deftest offset-date-time-now-zone-args
   ;; Bare ZoneOffset and ZoneId arguments to OffsetDateTime/now take separate
   ;; fast-path branches in now-arg-odt and compute local date/time via
