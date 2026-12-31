@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-31
+
+### Changed
+
+- The README's dependency example uses `<latest sha>` instead of a pinned commit. There are no code changes since 0.0.26.
+
 ## [0.0.26] - 2026-12-29
 
 ### Fixed
