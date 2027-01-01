@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-31
+
+### Changed
+
+- `:jolt/provides` is split across `jolt.time.zone-offset`, `jolt.time.zones`, `jolt.time.zoned`, `jolt.time.locale` and `jolt.time.fmt`, so code that names only a lightweight class such as `ZoneOffset` no longer loads the whole timezone and formatting stack.
+- `ZoneOffset` moves to `jolt.time.zone-offset`. `jolt.time.zones` and `jolt.time` still export every `ZoneOffset` helper.
+
 ## [0.1.0] - 2026-12-31
 
 ### Changed
