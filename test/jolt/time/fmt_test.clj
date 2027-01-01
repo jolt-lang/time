@@ -579,11 +579,16 @@
 ;; names core's TimeZone still loads this library on the first such call
 ;; (jolt#2421). Each claimed member has to be one the library registers.
 (deftest timezone-members-deps-claims
-  (let [claims (filter #(clojure.string/includes? % "#")
-                       (get-in (clojure.edn/read-string (slurp "deps.edn")) [:jolt/provides 'jolt.time]))
+  (let [provides (:jolt/provides (clojure.edn/read-string (slurp "deps.edn")))
+        claims (filter #(clojure.string/starts-with? % "java.util.TimeZone#")
+                       (get provides 'jolt.time.fmt))
         tz (java.util.TimeZone/getTimeZone "America/New_York")]
     (is (= ["java.util.TimeZone#getDisplayName" "java.util.TimeZone#SHORT" "java.util.TimeZone#LONG"]
            (vec claims)))
+    (is (= ["java.time.ZoneOffset"] (vec (get provides 'jolt.time.zone-offset))))
+    (is (some #{"java.time.ZoneId"} (get provides 'jolt.time.zones)))
+    (is (some #{"java.time.ZonedDateTime"} (get provides 'jolt.time.zoned)))
+    (is (some #{"java.util.Locale"} (get provides 'jolt.time.locale)))
     (is (= [0 1] [java.util.TimeZone/SHORT java.util.TimeZone/LONG]))
     (is (= ["Eastern Standard Time" "Eastern Standard Time" "EDT" "Nordamerikanische Ostküsten-Normalzeit"]
            [(.getDisplayName tz) (.getDisplayName tz java.util.Locale/US)
