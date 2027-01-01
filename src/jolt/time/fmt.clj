@@ -375,13 +375,16 @@
 ;; --- the types' parse(text, formatter) ----------------------------------------
 ;; The one-argument form reads the ISO shape with the type's own scanner and, when
 ;; that refuses the text, leaves the error to the JDK's formatter for it.
+(defn- make-parse-fn [direct from iso scan]
+  (fn ([text] (if (nil? text)
+                (null! "text")
+                (or (try (scan (str text)) (catch RuntimeException _ nil))
+                    (parse-whole iso text from))))
+      ([text f] (if (nil? text) (null! "text") (parse-type f text direct from)))))
+
 (defn- register-parse! [type direct from iso scan]
   (statics! [type (str "java.time." type)]
-    {"parse" (fn ([text] (if (nil? text)
-                           (null! "text")
-                           (or (try (scan (str text)) (catch RuntimeException _ nil))
-                               (parse-whole iso text from))))
-                 ([text f] (if (nil? text) (null! "text") (parse-type f text direct from))))}))
+    {"parse" (make-parse-fn direct from iso scan)}))
 
 (register-parse! "LocalDate" (fn [ed _ _] (when ed (l/local-date ed)))
                  #(LocalDate/from %) (iso-constant "ISO_LOCAL_DATE")
@@ -393,12 +396,13 @@
                  #(LocalDateTime/from %) (iso-constant "ISO_LOCAL_DATE_TIME")
                  #(let [i (str/index-of % "T")]
                     (l/local-dt (l/parse-iso-date (subs % 0 i)) (u/parse-hms->nano (subs % (inc i))))))
-(register-parse! "ZonedDateTime" (constantly nil)
-                 #(ZonedDateTime/from %) (iso-constant "ISO_ZONED_DATE_TIME") zd/parse-zoned)
-(register-parse! "OffsetTime" (constantly nil)
-                 #(OffsetTime/from %) (iso-constant "ISO_OFFSET_TIME") zd/parse-offset-time-iso)
-(register-parse! "OffsetDateTime" (fn [ed nod off] (when (and ed nod off) (zd/odt ed nod off)))
-                 #(OffsetDateTime/from %) (iso-constant "ISO_OFFSET_DATE_TIME") zd/parse-offset-dt-iso)
+(zd/register-fmt-parser! "ZonedDateTime"
+  (make-parse-fn (constantly nil) #(ZonedDateTime/from %) (iso-constant "ISO_ZONED_DATE_TIME") zd/parse-zoned))
+(zd/register-fmt-parser! "OffsetTime"
+  (make-parse-fn (constantly nil) #(OffsetTime/from %) (iso-constant "ISO_OFFSET_TIME") zd/parse-offset-time-iso))
+(zd/register-fmt-parser! "OffsetDateTime"
+  (make-parse-fn (fn [ed nod off] (when (and ed nod off) (zd/odt ed nod off)))
+                 #(OffsetDateTime/from %) (iso-constant "ISO_OFFSET_DATE_TIME") zd/parse-offset-dt-iso))
 (register-parse! "YearMonth" (constantly nil)
                  #(YearMonth/from %)
                  (iso (year10 "YEAR") (lit "-") (num2 "MONTH_OF_YEAR")) (constantly nil))

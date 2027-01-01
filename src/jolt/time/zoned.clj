@@ -18,6 +18,12 @@
 (def ^:private nps u/nanos-per-sec)
 (def ^:private npd u/nanos-per-day)
 
+;; Formatter-aware parse hooks registered by jolt.time.fmt when it loads, so
+;; ZonedDateTime/OffsetDateTime/OffsetTime never need fmt to overwrite their
+;; static tables across split providers.
+(defonce ^:private fmt-parsers (atom {}))
+(defn register-fmt-parser! [type-name f] (swap! fmt-parsers assoc type-name f))
+
 (defn- offset-suffix [secs] (z/zo-id secs))
 
 ;; Fast ISO-8601 formatting tables (avoids core util's apply/repeat pad helpers
@@ -366,7 +372,8 @@
                    ([ldt _off zone] (zoned-of-ldt ldt zone)))
    "now" (fn ([] (zoned-of-instant (wall-nanos) (z/default-zone-id)))
              ([arg] (now-arg arg) (zoned-of-instant (clock-nanos arg) (now-zone arg))))
-   "parse" (fn [s & _] (parse-zoned (str s)))})
+   "parse" (fn ([s] (if-let [fp (get @fmt-parsers "ZonedDateTime")] (fp s) (parse-zoned (str s))))
+               ([s fmt] (if-let [fp (get @fmt-parsers "ZonedDateTime")] (fp s fmt) (parse-zoned (str s)))))})
 
 ;; --- OffsetDateTime ----------------------------------------------------------
 (defn odt [ed nod off]
@@ -602,8 +609,8 @@
                               (odt (u/floor-div local npd) (u/floor-mod local npd) off)))
    "MIN" (odt (days-from-civil -999999999 1 1) 0 (* 18 3600))
    "MAX" (odt (days-from-civil 999999999 12 31) (dec npd) (* -18 3600))
-   "parse" (fn ([s] (parse-offset-dt-iso s))
-               ([s _] (parse-offset-dt-iso s)))})
+   "parse" (fn ([s] (if-let [fp (get @fmt-parsers "OffsetDateTime")] (fp s) (parse-offset-dt-iso s)))
+               ([s fmt] (if-let [fp (get @fmt-parsers "OffsetDateTime")] (fp s fmt) (parse-offset-dt-iso s))))})
 
 ;; --- OffsetTime --------------------------------------------------------------
 (defn ot [nod off] (impl/value :jolt.time/offset-time {:nod nod :off off}))
@@ -652,7 +659,8 @@
   {"of" (fn ([tm off] (ot (l/lt-nano-of-day tm) (zo-secs* off)))
             ([h m s nano off] (ot (l/lt-nano-of-day (java.time.LocalTime/of h m s nano)) (zo-secs* off))))
    "now" (fn ([] (.toOffsetTime (now-default-odt))) ([arg] (.toOffsetTime (now-arg-odt (now-arg arg)))))
-   "parse" (fn [s & _] (parse-offset-time-iso s))
+   "parse" (fn ([s] (if-let [fp (get @fmt-parsers "OffsetTime")] (fp s) (parse-offset-time-iso s)))
+               ([s fmt] (if-let [fp (get @fmt-parsers "OffsetTime")] (fp s fmt) (parse-offset-time-iso s))))
    "MIN" (ot 0 (* 18 3600))
    "MAX" (ot (dec npd) (* -18 3600))})
 

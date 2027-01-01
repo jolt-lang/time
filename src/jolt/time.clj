@@ -9,6 +9,8 @@
             [jolt.time.year]
             [jolt.time.temporal]
             [jolt.time.instant]
+            [jolt.time.zone-offset]
             [jolt.time.zones]
             [jolt.time.zoned]
+            [jolt.time.locale]
             [jolt.time.fmt]))

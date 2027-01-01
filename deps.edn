@@ -17,25 +17,37 @@
  ;; carry both by hand, and DateTimeFormatterBuilder missing from the simple form
  ;; is what kept malli's transform.cljc from loading while the qualified spelling
  ;; worked.
- :jolt/provides {jolt.time ["java.time.format.DateTimeFormatter"
-                            "java.time.format.DateTimeFormatterBuilder"
-                            "java.time.format.FormatStyle"
-                            "java.time.format.ResolverStyle"
-                            "java.time.format.SignStyle"
-                            "java.time.format.TextStyle"
-                            "java.time.ZoneOffset"
-                            "java.time.ZoneId"
-                            "java.time.ZonedDateTime"
-                            "java.time.OffsetDateTime"
-                            "java.time.OffsetTime"
-                            "java.time.Clock"
-                            "java.util.Locale"
-                            ;; members this library adds to core's TimeZone: a
-                            ;; class claim on it is dropped, so these say which
-                            ;; calls load jolt.time (jolt#2421)
-                            "java.util.TimeZone#getDisplayName"
-                            "java.util.TimeZone#SHORT"
-                            "java.util.TimeZone#LONG"]}
+ :jolt/provides {jolt.time.zone-offset ["java.time.ZoneOffset"]
+                 jolt.time.zones       ["java.time.ZoneId"
+                                        "java.time.ZoneOffset#getRules"]
+                 jolt.time.zoned       ["java.time.ZonedDateTime"
+                                        "java.time.OffsetDateTime"
+                                        "java.time.OffsetTime"
+                                        "java.time.Clock"
+                                        "java.time.LocalDateTime#ofInstant"
+                                        "java.time.LocalDateTime#atZone"
+                                        "java.time.LocalDateTime#atOffset"
+                                        "java.time.LocalDate#ofInstant"
+                                        "java.time.LocalTime#ofInstant"
+                                        "java.time.Instant#atZone"
+                                        "java.time.Instant#atOffset"
+                                        "java.time.ZoneId#from"
+                                        "java.time.ZoneOffset#from"]
+                 jolt.time.locale      ["java.util.Locale"
+                                        "java.time.format.FormatStyle"
+                                        "java.time.format.ResolverStyle"
+                                        "java.time.format.SignStyle"
+                                        "java.time.format.TextStyle"]
+                 jolt.time.fmt         ["java.time.format.DateTimeFormatter"
+                                        "java.time.format.DateTimeFormatterBuilder"
+                                        "java.time.ZoneId#getDisplayName"
+                                        "java.time.ZoneOffset#getDisplayName"
+                                        ;; members this library adds to core's TimeZone: a
+                                        ;; class claim on it is dropped, so these say which
+                                        ;; calls load jolt.time.fmt (jolt#2421)
+                                        "java.util.TimeZone#getDisplayName"
+                                        "java.util.TimeZone#SHORT"
+                                        "java.util.TimeZone#LONG"]}
 
  ;; cljc.java-time hard-depends on cljs.java-time, its ClojureScript half: .cljs
  ;; sources plus an 11.7 MB js-joda externs file that nothing on the jolt path
