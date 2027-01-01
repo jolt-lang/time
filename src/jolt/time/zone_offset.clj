@@ -1,11 +1,12 @@
 (ns jolt.time.zone-offset
   "ZoneOffset — fixed offset from UTC/Greenwich. Kept in its own minimal
-  namespace so referencing java.time.ZoneOffset/UTC loads only impl, util, and
-  this file instead of the full timezone/formatting stack. jolt.time.zones
+  namespace so referencing java.time.ZoneOffset/UTC loads only core's value
+  types and this file instead of the full timezone/formatting stack. jolt.time.zones
   re-exports every public helper here for backwards compatibility and adds
   ZoneOffset.getRules on demand."
   (:require [clojure.string :as str]
             [jolt.time.impl :as impl]
+            [jolt.time.local :as l]
             [jolt.time.util :as u]))
 
 (defn- statics! [names members] (doseq [n names] (__register-class-statics! n members)))
@@ -152,3 +153,27 @@
    "ofHoursMinutes" (fn [h m] (checked-zone-offset-components h m 0))
    "ofHoursMinutesSeconds" checked-zone-offset-components
    "UTC" (zone-offset 0) "MIN" (zone-offset (* -18 3600)) "MAX" (zone-offset (* 18 3600))})
+
+;; --- core's methods that take a zone -----------------------------------------
+;; Core has these members and ignores the zone, so no call of one is a miss that a
+;; :jolt/provides claim answers. Whoever has a zone to pass has loaded this
+;; namespace, so they are replaced here (jolt.time.local first, or it would put
+;; core's back). atZone and ofInstant are claimed: the call loads jolt.time.zoned,
+;; which registers its own now.
+(defn- zone-arg [z]
+  (cond (and (impl/jt? z) (#{:jolt.time/zone-id :jolt.time/zone-offset} (impl/type-of z))) z
+        (nil? z) (throw (NullPointerException. "zone"))
+        :else (throw (jolt.host/throwable "java.lang.ClassCastException"
+                                          (str "class " (.getName (class z)) " cannot be cast to class java.time.ZoneId")))))
+(__register-class-methods! :jolt.time/local-date
+  {"atStartOfDay" (fn ([d] (l/local-dt (l/ld-epoch-day d) 0))
+                      ([d zone] (.atZone (l/local-dt (l/ld-epoch-day d) 0) (zone-arg zone))))})
+
+(defn- now-in
+  ([] (now-in (java.time.ZoneId/systemDefault)))
+  ([zone] (java.time.LocalDateTime/ofInstant (java.time.Instant/now) (zone-arg zone))))
+(statics! ["LocalDateTime" "java.time.LocalDateTime"] {"now" now-in})
+(statics! ["LocalDate" "java.time.LocalDate"]
+  {"now" (fn [& args] (.toLocalDate (apply now-in args)))})
+(statics! ["LocalTime" "java.time.LocalTime"]
+  {"now" (fn [& args] (.toLocalTime (apply now-in args)))})

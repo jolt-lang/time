@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `LocalDate.atStartOfDay(zone)` and `now(zone)` of `LocalDate`, `LocalTime` and `LocalDateTime` use their zone again in a program that had not loaded `jolt.time.zoned` yet. Since 0.1.1 the first answered a `LocalDateTime`, and `now` the time in UTC.
+
 ## [0.1.1] - 2026-12-31
 
 ### Changed

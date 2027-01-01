@@ -842,10 +842,6 @@
   {"atZone" (fn [x zone] (zoned-of-instant (inst/inst-nanos x) zone))
    "atOffset" (fn [x off] (let [secs (zo-secs* off) local (+ (inst/inst-nanos x) (* secs nps))]
                             (odt (u/floor-div local npd) (u/floor-mod local npd) secs)))})
-(__register-class-methods! :jolt.time/local-date
-  {"atStartOfDay" (fn [x & args] (if (and (seq args) (impl/jt? (first args)))
-                                   (zoned-of-ldt (l/local-dt (l/ld-epoch-day x) 0) (first args))
-                                   (l/local-dt (l/ld-epoch-day x) 0)))})
 
 ;; wire zoned/offset into Duration/between + the clock-aware statics
 (a/register-nanos! :jolt.time/zoned-date-time zdt->nanos)
