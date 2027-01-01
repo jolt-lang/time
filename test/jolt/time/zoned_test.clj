@@ -20,7 +20,10 @@
         paris (.withZoneSameInstant z (ZoneId/of "Europe/Paris"))]
     (is (= "2020-07-01T18:00+02:00[Europe/Paris]" (str paris))))
   (is (= "2020-07-06T10:59:13.417Z"
-         (str (ZonedDateTime/parse "2020-07-06T10:59:13.417Z")))))
+         (str (ZonedDateTime/parse "2020-07-06T10:59:13.417Z"))))
+  (let [z (.atStartOfDay (LocalDate/of 2006 3 24) (ZoneId/of "America/New_York"))]
+    (is (instance? ZonedDateTime z))
+    (is (= "2006-03-24T00:00-05:00[America/New_York]" (str z)))))
 
 (deftest offset-date-time
   (let [o (.atOffset (LocalDateTime/of 2020 1 15 12 0) (ZoneOffset/ofHours -5))]

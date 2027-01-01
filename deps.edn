@@ -28,6 +28,7 @@
                                         "java.time.LocalDateTime#atZone"
                                         "java.time.LocalDateTime#atOffset"
                                         "java.time.LocalDate#ofInstant"
+                                        "java.time.LocalDate#atStartOfDay"
                                         "java.time.LocalTime#ofInstant"
                                         "java.time.Instant#atZone"
                                         "java.time.Instant#atOffset"
