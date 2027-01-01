@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2027-01-01
+
+### Fixed
+
+- `LocalDate.atStartOfDay` with a `ZoneId` returns a `ZonedDateTime` and loads `jolt.time.zoned` on demand, so a program that names only `LocalDate` or `jolt.time.zones` no longer gets a `LocalDateTime` with the zone ignored.
+
 ## [0.1.1] - 2026-12-31
 
 ### Changed
