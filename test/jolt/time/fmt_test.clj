@@ -588,6 +588,7 @@
     (is (= ["java.time.ZoneOffset"] (vec (get provides 'jolt.time.zone-offset))))
     (is (some #{"java.time.ZoneId"} (get provides 'jolt.time.zones)))
     (is (some #{"java.time.ZonedDateTime"} (get provides 'jolt.time.zoned)))
+    (is (some #{"java.time.LocalDate#atStartOfDay"} (get provides 'jolt.time.zoned)))
     (is (some #{"java.util.Locale"} (get provides 'jolt.time.locale)))
     (is (= [0 1] [java.util.TimeZone/SHORT java.util.TimeZone/LONG]))
     (is (= ["Eastern Standard Time" "Eastern Standard Time" "EDT" "Nordamerikanische Ostküsten-Normalzeit"]

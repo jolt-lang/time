@@ -515,3 +515,17 @@
    "getDaylightSavings" (fn [r i] (java.time.Duration/ofSeconds (- (offset-at r i) (standard-at r i))))
    "isFixedOffset" (fn [r] (fixed-zone-id? (zr-id r)))
    "toString" zr->string})
+
+;; Core's LocalDate.atStartOfDay accepts (& _) and ignores any zone argument,
+;; so a :jolt/provides member claim alone cannot intercept a 1-arg call when
+;; jolt.time.zones is loaded without jolt.time.zoned. Bridge it here (after
+;; jolt.time.local has loaded) so 0-arg stays light and 1-arg autoloads
+;; jolt.time.zoned on demand.
+(when-not (find-ns 'jolt.time.zoned)
+  (__register-class-methods! :jolt.time/local-date
+    {"atStartOfDay" (fn ([d] (l/local-dt (l/ld-epoch-day d) 0))
+                        ([d zone]
+                         (if (and (impl/jt? zone) (not (find-ns 'jolt.time.zoned)))
+                           (do (require 'jolt.time.zoned)
+                               (.atStartOfDay d zone))
+                           (l/local-dt (l/ld-epoch-day d) 0))))}))
